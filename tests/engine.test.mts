@@ -1,0 +1,293 @@
+// Engine unit tests: a fake `ai` client records every payload the engine sends.
+// The assertions pin today's payload shapes, and tests/engine-payloads.snap.json
+// holds the exact payloads, so a later change to prompts or schemas shows up as
+// a reviewable diff. After an intended change: UPDATE_SNAPSHOTS=1 npm run test:engine
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } = await import('../src/engine/debate.ts');
+const { runLedgerPrepass, checkFacts, checkSynthesisFacts, parseFactCheckStatus } = await import('../src/engine/factCheck.ts');
+const { synthesize, retrySynthesis, regenerateSynthesisWithCorrections } = await import('../src/engine/synthesis.ts');
+const { reviewDraft } = await import('../src/engine/canvas.ts');
+const { suggestExperts, generateCustomTaskForce } = await import('../src/engine/panels.ts');
+const P = await import('../src/engine/prompts.ts');
+const { MODEL_IDS } = await import('../src/models.ts');
+
+let ok = true;
+const check = (name: string, cond: boolean, extra: any = '') => { console.log((cond ? 'PASS ' : 'FAIL ') + name, extra); if (!cond) ok = false; };
+
+// --- fake ai --------------------------------------------------------------
+
+type Reply = string | Error | { text: string; candidates?: any[] };
+interface Call { fn: 'generate' | 'stream'; payload: any }
+
+/** `reply(payload, n)` decides each answer; streams are split into 3 chunks, usage on the last. */
+function fakeAI(reply: (payload: any, n: number) => Reply) {
+  const calls: Call[] = [];
+  const answer = (fn: Call['fn'], payload: any) => {
+    calls.push({ fn, payload: JSON.parse(JSON.stringify(payload)) });
+    const r = reply(payload, calls.length);
+    if (r instanceof Error) throw r;
+    return typeof r === 'string' ? { text: r } : r;
+  };
+  const ai = {
+    models: {
+      generateContent: async (payload: any) => {
+        const r = answer('generate', payload);
+        return { text: r.text, candidates: r.candidates ?? [], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4 } };
+      },
+      generateContentStream: async (payload: any) => {
+        const r = answer('stream', payload);
+        const k = Math.max(1, Math.ceil(r.text.length / 3));
+        const parts: string[] = []; for (let i = 0; i < r.text.length; i += k) parts.push(r.text.slice(i, i + k));
+        return (async function* () {
+          yield { text: '' }; // keepalive
+          for (let i = 0; i < parts.length; i++) {
+            const last = i === parts.length - 1;
+            yield { text: parts[i], ...(last ? { candidates: r.candidates ?? [], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } } : {}) };
+          }
+        })();
+      },
+    },
+  };
+  return { ai: ai as any, calls };
+}
+
+const promptOf = (payload: any): string => {
+  const c = payload.contents;
+  if (typeof c === 'string') return c;
+  const parts = Array.isArray(c) ? c.flatMap((t: any) => t.parts) : c.parts;
+  return parts.filter((p: any) => p.text).map((p: any) => p.text).join('\n');
+};
+const quiet = async <T,>(fn: () => Promise<T>) => { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } };
+
+// --- fixtures ---------------------------------------------------------------
+
+const agentA = { id: 'societal', name: 'Adam Curtis', systemInstruction: 'SYS-A', model: MODEL_IDS.BALANCED };
+const agentB = { id: 'tech', name: 'Demis Hassabis', systemInstruction: 'SYS-B', model: MODEL_IDS.BALANCED };
+const agentDeep = { ...agentB, model: MODEL_IDS.DEEP };
+const synthAgent = { id: 'synthesizer', name: 'The Synthesizer', systemInstruction: 'SYNTH-SYS', model: MODEL_IDS.DEEP };
+const names: Record<string, string> = { user: 'User', societal: 'Adam Curtis', tech: 'Demis Hassabis', synthesizer: 'The Synthesizer' };
+const nameOf = (id: string) => names[id] ?? id;
+const att = { name: 'a.png', mimeType: 'image/png', data: 'QUJD' };
+const round = [
+  { id: 'u1', roleId: 'user', text: 'Should cities ban cars?', attachments: [att] },
+  { id: 'a1', roleId: 'societal', text: 'Short A', fullAnalysis: 'Full A' },
+  { id: 'a2', roleId: 'tech', text: 'Short B' },
+];
+const rules = P.getDebateRulesStr({ debateFormat: 'OXFORD', pushbackLevel: 'DEVILS_ADVOCATE' }, 'COUNCIL');
+const agentJSON = JSON.stringify({ provocation: 'Sharp line.', full_analysis: 'Long analysis.' });
+const synthJSON = JSON.stringify({
+  heatmap_summary: 'S.', heatmap_data: [{ agent1: 'Adam Curtis', agent2: 'Demis Hassabis', score: -0.4 }],
+  radar_data: [{ axis: 'Risk', agent_scores: [{ agent: 'Adam Curtis', score: 7 }, { agent: 'Demis Hassabis', score: 3 }] }],
+  alignment_quotes: [], suggested_next_questions: ['Q1?'], whitepaper_markdown: '## W',
+});
+const ledger = { text: '```json\n' + JSON.stringify([{ agent: 'Adam Curtis', claim: 'C1', verdict: 'VERIFIED', context: 'X' }, { agent: 'The Empiricist', claim: 'C2', verdict: 'VERIFIED', context: 'Y' }]) + '\n```', candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://a.test', title: 'A' } }, { web: { title: 'no url' } }] } }] };
+const grounded = (text: string) => ({ text, candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://s.test', title: 'S' } }, { web: { uri: 'https://s.test', title: 'S' } }] } }] });
+
+const snapshot: Record<string, any> = {};
+
+// --- opening round -------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI((p) => JSON.stringify({ responses: [...promptOf(p).matchAll(/Agent ID: "([^"]+)"/g)].map(m => ({ agentId: m[1], provocation: 'P-' + m[1], full_analysis: 'F-' + m[1] })) }));
+  const usage: any[] = [];
+  const r = await runOpeningRound({ agents: [agentA, agentB], text: 'Ban cars?', attachments: [att], liveContext: '', history: round, nameOf, debateRules: rules, useSearch: false }, ai, { onUsage: u => usage.push(u) });
+  const p = calls[0].payload; const text = promptOf(p);
+  snapshot['opening.json'] = p;
+  check('opening: one combined call', calls.length === 1 && calls[0].fn === 'stream');
+  check('opening: shared model used', p.model === MODEL_IDS.BALANCED);
+  check('opening: strict JSON schema without search', p.config.responseMimeType === 'application/json' && p.config.responseSchema.required[0] === 'responses' && !p.config.tools);
+  check('opening: default orchestrator instruction', p.config.systemInstruction.startsWith('You are the Task Force Orchestrator. Your job'));
+  check('opening: attachment before prompt', p.contents.parts[0].inlineData?.data === 'QUJD' && p.contents.parts.length === 2);
+  check('opening: roster, rules and transcript in prompt', text.includes('Agent ID: "societal"\nName: Adam Curtis\nFramework/Persona: SYS-A') && text.includes('Oxford-Style') && text.includes('User: Should cities ban cars?') && text.includes('Adam Curtis: Full A') && text.includes('User asked: Ban cars?'));
+  check('opening: parsed per-agent responses', r.status === 'ok' && r.responses.length === 2 && r.responses[1].provocation === 'P-tech');
+  check('opening: usage reported', usage.length === 1 && usage[0].input === 10 && usage[0].output === 2);
+}
+{
+  const { ai, calls } = fakeAI(() => '```json\n{"responses": []}\n```');
+  await runOpeningRound({ agents: [agentA, agentDeep], text: 'Ban cars?', attachments: [], liveContext: 'LIVE NEWS', history: [], nameOf, debateRules: '', useSearch: true, systemInjection: 'PIVOT!' }, ai);
+  const p = calls[0].payload;
+  snapshot['opening.search'] = p;
+  check('opening (search): mixed models fall back to Balanced', p.model === MODEL_IDS.BALANCED);
+  check('opening (search): search tool, no schema', p.config.tools?.[0]?.googleSearch && !p.config.responseSchema && !p.config.responseMimeType);
+  check('opening (search): injection + search note', p.config.systemInstruction.startsWith('You are the Task Force Orchestrator. PIVOT!') && p.config.systemInstruction.includes('You have access to Google Search'));
+  check('opening (search): live context wraps the prompt', promptOf(p).includes('CURRENT GLOBAL CONTEXT: \nLIVE NEWS\n\nUSER PROMPT: Ban cars?'));
+}
+{
+  const { ai, calls } = fakeAI(() => 'not json');
+  const r = await quiet(() => runOpeningRound({ agents: [agentA], text: 'x', attachments: [], liveContext: '', history: [], nameOf, debateRules: '', useSearch: false }, ai));
+  check('opening: invalid JSON retried 3 times', r.status === 'invalid' && calls.length === 3);
+}
+{
+  const { ai, calls } = fakeAI(() => new Error('429 RESOURCE_EXHAUSTED'));
+  const r = await quiet(() => runOpeningRound({ agents: [agentA], text: 'x', attachments: [], liveContext: '', history: [], nameOf, debateRules: '', useSearch: false }, ai));
+  check('opening: quota error stops the loop', r.status === 'error' && calls.length === 2 /* one withRetry retry */);
+}
+
+// --- debate round ---------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI((p) => p.model === MODEL_IDS.DEEP ? new Error('boom') : agentJSON);
+  const done: any = {}; const errors: string[] = []; const partials: string[] = [];
+  await runDebateRound({ agents: [agentA, agentDeep], debateRules: rules, problem: 'Ban cars?', council: [{ name: 'Adam Curtis', text: 'Short A' }, { name: 'Demis Hassabis', text: 'Short B' }] }, ai, {
+    onAgentText: (id, part) => partials.push(id + ':' + part.text),
+    onAgentDone: (id, res) => { done[id] = res; },
+    onAgentError: (id) => errors.push(id),
+  });
+  const pa = calls.find(c => c.payload.model === MODEL_IDS.BALANCED)!.payload;
+  snapshot['debate.agent'] = pa;
+  check('debate: one call per agent, each with its model', calls.length === 2 && calls.some(c => c.payload.model === MODEL_IDS.DEEP));
+  check('debate: agent persona + JSON directive + schema', pa.config.systemInstruction === 'SYS-A' + P.AGENT_JSON_DIRECTIVE && pa.config.responseSchema.required.join() === 'full_analysis,provocation');
+  check('debate: prompt names the agent and quotes the council', pa.contents.startsWith(rules + 'You are Adam Curtis.') && pa.contents.includes('### Demis Hassabis:\nShort B'));
+  check('debate: partials stream per agent', partials.some(s => s.startsWith('societal:')));
+  check('debate: one failure does not block the other', done.societal?.provocation === 'Sharp line.' && errors.join() === 'tech');
+}
+
+// --- single-agent actions ---------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI(() => 'That is a fallacy.');
+  const seen: string[] = [];
+  const text = await streamRebuttal({ attacker: agentB, targetAgentId: 'societal', targetText: 'Short A' }, ai, { onText: t => seen.push(t) });
+  snapshot['rebuttal'] = calls[0].payload;
+  check('rebuttal: plain text, attacker persona, no schema', text === 'That is a fallacy.' && calls[0].payload.config.systemInstruction === 'SYS-B' && !calls[0].payload.config.responseSchema);
+  check('rebuttal: streams progressively', seen.length >= 2 && seen[seen.length - 1] === text);
+}
+{
+  const { ai, calls } = fakeAI(() => agentJSON);
+  const r = await retryAgent({ agent: agentA, debateRules: rules, topic: 'Ban cars?', contextMessages: [round[1]], nameOf, previousMessages: round, attachments: [att] }, ai);
+  const p = calls[0].payload;
+  snapshot['retry.agent'] = p;
+  check('retry: schema without search', p.config.responseSchema && !p.config.tools);
+  check('retry: attachments + anti-hallucination directive', p.contents[0].parts[0].inlineData && p.contents[0].parts[1].text === P.ATTACHMENT_DIRECTIVE);
+  check('retry: prompt carries topic and transcript', promptOf(p).includes('Topic: Ban cars?\n\nPrevious thoughts from the council:\nAdam Curtis: Full A'));
+  check('retry: parsed result', r.provocation === 'Sharp line.' && r.fullAnalysis === 'Long analysis.');
+  const s = fakeAI(() => agentJSON);
+  await retryAgent({ agent: { ...agentA, useSearch: true }, debateRules: '', topic: 't', contextMessages: [], nameOf, previousMessages: [] }, s.ai);
+  check('retry (search agent): tool instead of schema', s.calls[0].payload.config.tools?.[0]?.googleSearch && !s.calls[0].payload.config.responseSchema);
+}
+{
+  const { ai, calls } = fakeAI(() => agentJSON);
+  const r = await deepDive({ agent: agentA, previousText: 'Short A', keyword: 'externalities' }, ai);
+  snapshot['deepDive'] = calls[0].payload;
+  check('deep dive: keyword and previous text in prompt', calls[0].payload.contents.includes('"externalities"') && calls[0].payload.contents.startsWith('You previously said: "Short A"') && r.provocation === 'Sharp line.');
+}
+{
+  const { ai, calls } = fakeAI(() => agentJSON);
+  const r = await rewriteForParameter({ agent: agentA, originalResponse: 'Short A', parameterName: 'Radicalness', newValue: 83 }, ai);
+  snapshot['parameterRewrite'] = calls[0].payload;
+  check('slider: parameter and value in prompt', calls[0].payload.contents.includes('adjusted your Radicalness parameter to 83 out of 100') && r.fullText === agentJSON);
+  let threw = false; try { await rewriteForParameter({ agent: agentA, originalResponse: '', parameterName: 'x', newValue: 1 }, fakeAI(() => '').ai); } catch (e: any) { threw = e.message === 'No response generated'; }
+  check('slider: empty reply throws', threw);
+}
+
+// --- fact checks -------------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI(() => ledger);
+  const r = await runLedgerPrepass({ variant: 'synthesize', activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], context: 'Adam Curtis: Short A', attachmentMessages: round }, ai);
+  snapshot['ledger.synthesize'] = calls[0].payload;
+  check('ledger: search tool, JSON-array prompt', calls[0].payload.config.tools?.[0]?.googleSearch && promptOf(calls[0].payload).includes('JSON array') && promptOf(calls[0].payload).includes('Adam Curtis, Demis Hassabis'));
+  check('ledger: Empiricist claims dropped, sources need a URL', r.results.length === 1 && r.sources.length === 1 && r.sources[0].url === 'https://a.test');
+  const retry = fakeAI(() => ledger);
+  await runLedgerPrepass({ variant: 'retry', activeAgentNames: ['A'], context: 'c', attachmentMessages: [] }, retry.ai);
+  snapshot['ledger.retry'] = retry.calls[0].payload;
+}
+{
+  check('STATUS: VERIFIED → verified, no text', JSON.stringify(parseFactCheckStatus('STATUS: VERIFIED')) === JSON.stringify({ status: 'verified' }));
+  check('STATUS: INTERPRETATION → interpretation', parseFactCheckStatus('STATUS: INTERPRETATION\n- a view').status === 'interpretation' && parseFactCheckStatus('STATUS: INTERPRETATION\n- a view').text === '- a view');
+  check('STATUS: ERROR → warning with corrections', parseFactCheckStatus('STATUS: ERROR\n- 1945').text === '- 1945' && parseFactCheckStatus('STATUS: ERROR\n- 1945').status === 'warning');
+  check('no STATUS → warning with raw text', parseFactCheckStatus('hmm').status === 'warning' && parseFactCheckStatus('hmm').text === 'hmm');
+  const a = fakeAI(() => '  STATUS: VERIFIED  ');
+  const r = await checkFacts('The war ended in 1945.', ['ctx1', 'ctx2'], a.ai);
+  snapshot['factCheck.text'] = a.calls[0].payload;
+  check('fact check: no config, context joined', !a.calls[0].payload.config && a.calls[0].payload.contents.includes('ctx1\n\nctx2') && r.status === 'verified');
+  const b = fakeAI(() => 'STATUS: ERROR\nwrong year');
+  const r2 = await checkSynthesisFacts('{"whitepaper_markdown":"x"}', round, b.ai);
+  snapshot['factCheck.synthesis'] = b.calls[0].payload;
+  check('synthesis fact check: search tool + attachments', b.calls[0].payload.config.tools?.[0]?.googleSearch && b.calls[0].payload.contents[0].parts[0].inlineData && r2.text === 'wrong year');
+}
+
+// --- synthesis ----------------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? grounded(synthJSON) : ledger);
+  const srcs: any[] = []; const usage: any[] = []; const texts: string[] = [];
+  const data = await synthesize({ mode: 'conflict', userText: 'Ban cars?', agentMessages: round.slice(1), nameOf, activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], taskForcePurpose: 'Pick a policy', synthAgent, roundMessages: round }, ai, { onFactCheckSources: s => srcs.push(...s), onText: t => texts.push(t), onUsage: u => usage.push(u) });
+  const [pre, syn] = calls.map(c => c.payload);
+  snapshot['synthesize.prepass'] = pre; snapshot['synthesize.stream'] = syn;
+  check('synthesis: Ledger pre-pass, then the synthesis stream', calls.map(c => c.fn).join() === 'generate,stream');
+  check('synthesis: Deep model, synth persona, schema + search', syn.model === MODEL_IDS.DEEP && syn.config.systemInstruction === 'SYNTH-SYS' && syn.config.tools?.[0]?.googleSearch && syn.config.responseSchema.required.join() === 'heatmap_summary,heatmap_data,radar_data,alignment_quotes,suggested_next_questions,whitepaper_markdown');
+  const sp: string = syn.contents[0].parts.at(-1).text; // after the attachment and its directive
+  check('synthesis: purpose, strategy, verified facts, short texts', sp.startsWith('You are moderating a curated panel. The specific goal of this session is: Pick a policy.') && sp.includes('STRATEGY: AMPLIFY CONFLICT') && sp.includes('"claim":"C1"') && sp.includes('Adam Curtis: Short A') && !sp.includes('Full A'));
+  check('synthesis: sources passed on after the pre-pass', srcs.length === 1 && srcs[0].url === 'https://a.test');
+  check('synthesis: radar reshaped, facts and deduped sources attached', data.radar_data[0]['Adam Curtis'] === 7 && data.fact_check.length === 1 && data.grounding_sources.length === 1);
+  check('synthesis: streamed text and usage', texts.length >= 2 && usage[0]?.input === 10);
+}
+{
+  const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? synthJSON : new Error('search down'));
+  const data = await quiet(() => synthesize({ mode: 'standard', userText: 'q', agentMessages: round.slice(1), nameOf, activeAgentNames: ['A'], synthAgent, roundMessages: round }, ai));
+  check('synthesis: failed pre-pass still synthesizes, with no facts', calls.length === 2 && data.fact_check.length === 0 && promptOf(calls[1].payload).includes('verified facts: []'));
+}
+{
+  const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? synthJSON : ledger);
+  const data = await retrySynthesis({ relevantMessages: round, nameOf, activeAgentNames: ['Adam Curtis'], synthAgent }, ai);
+  snapshot['retrySynthesis.prepass'] = calls[0].payload; snapshot['retrySynthesis.stream'] = calls[1].payload;
+  const syn = calls[1].payload;
+  check('retry synthesis: schema, no search tool, full analyses', !syn.config.tools && syn.config.responseSchema.required[0] === 'radar_data' && promptOf(syn).includes('Adam Curtis: Full A') && promptOf(syn).includes('User: Should cities ban cars?'));
+  check('retry synthesis: radar reshaped, facts attached, no grounding sources', data.radar_data[0]['Demis Hassabis'] === 3 && data.fact_check.length === 1 && !('grounding_sources' in data));
+}
+{
+  const { ai, calls } = fakeAI(() => synthJSON);
+  const r = await regenerateSynthesisWithCorrections({ relevantMessages: round, nameOf, factCheckFeedback: '1950 is wrong', synthAgent }, ai);
+  snapshot['regenerateSynthesis'] = calls[0].payload;
+  check('correction: feedback in prompt, fact_check in schema', promptOf(calls[0].payload).includes('1950 is wrong') && calls[0].payload.config.responseSchema.required.includes('fact_check') && r.fullText === synthJSON);
+}
+
+// --- canvas and panels ------------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI(() => JSON.stringify([{ quote: 'q', agent: 'a', comment: 'c', suggestion: 's', extra: 1 }]));
+  const notes = await reviewDraft('My draft.', MODEL_IDS.DEEP, ai);
+  snapshot['canvasReview'] = calls[0].payload;
+  check('canvas review: draft as contents, review instruction, array schema', calls[0].payload.contents === 'My draft.' && calls[0].payload.config.systemInstruction === P.CANVAS_REVIEW_SYSTEM_INSTRUCTION && calls[0].payload.config.responseSchema.type === 'ARRAY');
+  check('canvas review: notes keep the four fields', JSON.stringify(notes) === JSON.stringify([{ quote: 'q', agent: 'a', comment: 'c', suggestion: 's' }]));
+  check('canvas review: non-array → null', (await reviewDraft('x', 'm', fakeAI(() => '{}').ai)) === null);
+}
+{
+  const s = fakeAI(() => JSON.stringify([{ name: 'N', systemInstruction: 'S', color: '#fff' }]));
+  const ex = await suggestExperts('parking', s.ai);
+  snapshot['suggestExperts'] = s.calls[0].payload;
+  check('suggest experts: Deep model, topic in prompt', s.calls[0].payload.model === MODEL_IDS.DEEP && s.calls[0].payload.contents.includes('"parking"') && ex[0].name === 'N');
+  const t = fakeAI(() => JSON.stringify({ name: 'TF', purpose: 'p', agents: [] }));
+  const tf = await generateCustomTaskForce('housing', t.ai);
+  snapshot['customTaskForce'] = t.calls[0].payload;
+  check('custom task force: goal in prompt, parsed', t.calls[0].payload.contents.includes("'housing'") && tf.name === 'TF');
+  let threw = false; try { await generateCustomTaskForce('x', fakeAI(() => '').ai); } catch (e: any) { threw = e.message === 'No response from AI'; }
+  check('custom task force: empty reply throws', threw);
+}
+
+// --- prompt helpers ---------------------------------------------------------------------
+
+check('debate rules only in Council mode', P.getDebateRulesStr({}, 'LAB') === '' && P.getDebateRulesStr(null, 'COUNCIL').includes('Open Debate') && P.getDebateRulesStr(null, 'COUNCIL').includes('Pushback Level: Balanced'));
+check('task force persona prompt is trimmed and filled', (() => { const s = P.buildTaskForceSystemPrompt({ name: 'Ada', roleId: 'tech', profile: { epistemology: 'E', lens: 'L', style: 'S', boundaries: 'B', antiCaricature: 'AC' } }); return s.startsWith('You are to embody') && s.endsWith('"provocation": "..."}.') && s.includes('The Primary Thesis: E'); })());
+check('Black Swan injection quotes the scenario', P.buildBlackSwanInjection('Oil hits $500').includes('"Oil hits $500"'));
+snapshot['prompts.taskForcePersona'] = P.buildTaskForceSystemPrompt({ name: 'Ada', roleId: 'tech', profile: { epistemology: 'E', lens: 'L', style: 'S', boundaries: 'B', antiCaricature: 'AC' } });
+snapshot['prompts.blackSwan'] = P.buildBlackSwanInjection('Oil hits $500');
+snapshot['prompts.canvasDraftReview'] = P.buildCanvasDraftReview('My paragraph.');
+
+// --- payload snapshot ---------------------------------------------------------------------
+
+const SNAP = path.join(path.dirname(fileURLToPath(import.meta.url)), 'engine-payloads.snap.json');
+const current = JSON.stringify(snapshot, null, 2) + '\n';
+if (process.env.UPDATE_SNAPSHOTS || !fs.existsSync(SNAP)) {
+  fs.writeFileSync(SNAP, current);
+  console.log('WROTE', path.relative(process.cwd(), SNAP));
+} else {
+  const saved = JSON.parse(fs.readFileSync(SNAP, 'utf8'));
+  const changed = [...new Set([...Object.keys(saved), ...Object.keys(snapshot)])].filter(k => JSON.stringify(saved[k]) !== JSON.stringify(snapshot[k]));
+  check('payloads match the snapshot', changed.length === 0, changed.length ? `changed: ${changed.join(', ')} (UPDATE_SNAPSHOTS=1 after an intended change)` : '');
+}
+process.exit(ok ? 0 : 1);

@@ -1,0 +1,914 @@
+{
+  "opening.json": {
+    "model": "gemini-4-hydrogen",
+    "contents": {
+      "parts": [
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "QUJD"
+          }
+        },
+        {
+          "text": "\nYou are an orchestrator for a high-level Task Force.\nBelow is the context and user input.\n\nDEBATE CONFIGURATION:\nOxford-Style: Agents must structure their response analytically, consisting of a clear Opening thesis, a preemptive Rebuttal of opposition, and a strong Closing statement.\nPushback Level: Devil's Advocate (Highly Adversarial). Agents must relentlessly attack the weakest points of the premise, showing no mercy and strictly avoiding premature consensus.\n\nCONTEXT/DOCUMENT:\nBan cars?\n\nPREVIOUS DISCUSSION:\nUser: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\nUser asked: Ban cars?\n\n\n\nI need the following experts to analyze this:\nAgent ID: \"societal\"\nName: Adam Curtis\nFramework/Persona: SYS-A\n\nAgent ID: \"tech\"\nName: Demis Hassabis\nFramework/Persona: SYS-B\n\nCRITICAL: You must generate a distinct response for EACH agent listed above.\nDo not let their perspectives bleed together.\nReturn ONLY a valid JSON object with the following structure:\n{\n  \"responses\": [\n    { \"agentId\": \"uuid-1\", \"full_analysis\": \"...\", \"provocation\": \"...\" },\n    { \"agentId\": \"uuid-2\", \"full_analysis\": \"...\", \"provocation\": \"...\" }\n  ]\n}\n    "
+        }
+      ]
+    },
+    "config": {
+      "systemInstruction": "You are the Task Force Orchestrator. Your job is to simulate multiple distinct personas analyzing the same input simultaneously.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "responses": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agentId": {
+                  "type": "STRING"
+                },
+                "full_analysis": {
+                  "type": "STRING"
+                },
+                "provocation": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "agentId",
+                "full_analysis",
+                "provocation"
+              ]
+            }
+          }
+        },
+        "required": [
+          "responses"
+        ]
+      }
+    }
+  },
+  "opening.search": {
+    "model": "gemini-4-hydrogen",
+    "contents": {
+      "parts": [
+        {
+          "text": "\nYou are an orchestrator for a high-level Task Force.\nBelow is the context and user input.\n\nCONTEXT/DOCUMENT:\nCURRENT GLOBAL CONTEXT: \nLIVE NEWS\n\nUSER PROMPT: Ban cars?\n\nPREVIOUS DISCUSSION:\n\n\nUser asked: Ban cars?\n\n\n\nI need the following experts to analyze this:\nAgent ID: \"societal\"\nName: Adam Curtis\nFramework/Persona: SYS-A\n\nAgent ID: \"tech\"\nName: Demis Hassabis\nFramework/Persona: SYS-B\n\nCRITICAL: You must generate a distinct response for EACH agent listed above.\nDo not let their perspectives bleed together.\nReturn ONLY a valid JSON object with the following structure:\n{\n  \"responses\": [\n    { \"agentId\": \"uuid-1\", \"full_analysis\": \"...\", \"provocation\": \"...\" },\n    { \"agentId\": \"uuid-2\", \"full_analysis\": \"...\", \"provocation\": \"...\" }\n  ]\n}\n    "
+        }
+      ]
+    },
+    "config": {
+      "systemInstruction": "You are the Task Force Orchestrator. PIVOT!\n\nIMPORTANT: You have access to Google Search. Use it to find current data. You MUST still output valid JSON format.",
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "debate.agent": {
+    "model": "gemini-4-hydrogen",
+    "contents": "DEBATE CONFIGURATION:\nOxford-Style: Agents must structure their response analytically, consisting of a clear Opening thesis, a preemptive Rebuttal of opposition, and a strong Closing statement.\nPushback Level: Devil's Advocate (Highly Adversarial). Agents must relentlessly attack the weakest points of the premise, showing no mercy and strictly avoiding premature consensus.\n\nYou are Adam Curtis. You and other members of The Council have just analyzed the following problem: \"Ban cars?\".\n\nHere are the exact responses from the other council members:\n### Adam Curtis:\nShort A\n\n### Demis Hassabis:\nShort B\n\nReview these arguments strictly through your analytical lens. Identify ONE fundamental flaw, naive assumption, or blind spot in another agent's argument.\n\nWrite a concise rebuttal directly addressing that specific agent by name. Defend your worldview against theirs. Do not summarize the arguments; attack the intellectual friction point directly and sharply. Keep it under 200 words.",
+    "config": {
+      "systemInstruction": "SYS-A\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "full_analysis": {
+            "type": "STRING",
+            "description": "A deep, multi-paragraph analysis from the persona's worldview."
+          },
+          "provocation": {
+            "type": "STRING",
+            "description": "A single, punchy, provocative sentence summarizing the core insight."
+          }
+        },
+        "required": [
+          "full_analysis",
+          "provocation"
+        ]
+      }
+    }
+  },
+  "rebuttal": {
+    "model": "gemini-4-hydrogen",
+    "contents": "You are Demis Hassabis. Target statement by societal: 'Short A'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).",
+    "config": {
+      "systemInstruction": "SYS-B"
+    }
+  },
+  "retry.agent": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "DEBATE CONFIGURATION:\nOxford-Style: Agents must structure their response analytically, consisting of a clear Opening thesis, a preemptive Rebuttal of opposition, and a strong Closing statement.\nPushback Level: Devil's Advocate (Highly Adversarial). Agents must relentlessly attack the weakest points of the premise, showing no mercy and strictly avoiding premature consensus.\n\nTopic: Ban cars?\n\nPrevious thoughts from the council:\nAdam Curtis: Full A\n\nNow, provide your perspective on the topic, maintaining your persona and reacting to the previous thoughts if relevant."
+          }
+        ]
+      }
+    ],
+    "config": {
+      "systemInstruction": "SYS-A\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "full_analysis": {
+            "type": "STRING",
+            "description": "A deep, multi-paragraph analysis from the persona's worldview."
+          },
+          "provocation": {
+            "type": "STRING",
+            "description": "A single, punchy, provocative sentence summarizing the core insight."
+          }
+        },
+        "required": [
+          "full_analysis",
+          "provocation"
+        ]
+      }
+    }
+  },
+  "deepDive": {
+    "model": "gemini-4-hydrogen",
+    "contents": "You previously said: \"Short A\"\n\nThe user wants you to elaborate specifically on the concept of: \"externalities\". Provide a focused, deeper analysis of this specific point, maintaining your persona. Keep it concise, around 100 words.",
+    "config": {
+      "systemInstruction": "SYS-A\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "full_analysis": {
+            "type": "STRING",
+            "description": "A deep, multi-paragraph analysis from the persona's worldview."
+          },
+          "provocation": {
+            "type": "STRING",
+            "description": "A single, punchy, provocative sentence summarizing the core insight."
+          }
+        },
+        "required": [
+          "full_analysis",
+          "provocation"
+        ]
+      }
+    }
+  },
+  "parameterRewrite": {
+    "model": "gemini-4-hydrogen",
+    "contents": "You are Adam Curtis.\n\nYou previously generated a response to the conversation.\nYour Previous Response: \"Short A\"\n\nThe user has just adjusted your Radicalness parameter to 83 out of 100.\n\nRewrite your response. You MUST maintain your exact core argument, analytical framework, and final conclusion. However, you must drastically shift your rhetorical style, tone, and vocabulary to reflect this new parameter value. Stay completely in character. Do not acknowledge this adjustment to the user; just deliver the modified response.",
+    "config": {
+      "systemInstruction": "SYS-A\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "full_analysis": {
+            "type": "STRING",
+            "description": "A deep, multi-paragraph analysis from the persona's worldview."
+          },
+          "provocation": {
+            "type": "STRING",
+            "description": "A single, punchy, provocative sentence summarizing the core insight."
+          }
+        },
+        "required": [
+          "full_analysis",
+          "provocation"
+        ]
+      }
+    }
+  },
+  "ledger.synthesize": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n          The following analytical operatives generated this data: Adam Curtis, Demis Hassabis.\n\n          Context (Previous Arguments):\n          Adam Curtis: Short A\n\n          Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n          IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n          Use this schema:\n          [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
+          }
+        ]
+      }
+    ],
+    "config": {
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "ledger.retry": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n            The following analytical operatives generated this data: A.\n            \n            Context (Previous Arguments):\n            c\n\n            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n            Use this schema:\n            [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
+          }
+        ]
+      }
+    ],
+    "config": {
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "factCheck.text": {
+    "model": "gemini-4-hydrogen",
+    "contents": "You are a Grounded Ledger Auditor for a debate between AI personas.\n        Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.\n\n        Context (Previous Arguments):\n        ctx1\n\nctx2\n\n        Text to Check (Synthesis/Conclusion):\n        \"The war ended in 1945.\"\n\n        Analyze the text.\n        1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact.\n        2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not \"objective fact\".\n\n        Output Format:\n        If there are **Objective Factual Errors**, return exactly:\n        STATUS: ERROR\n        [List of specific factual corrections]\n\n        If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:\n        STATUS: INTERPRETATION\n        [List of claims that are theoretical interpretations, not objective facts]\n\n        If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:\n        STATUS: VERIFIED"
+  },
+  "factCheck.synthesis": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas (e.g., Baudrillard, Zizek, etc.).\n          Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.\n\n          Text to check:\n          \"{\"whitepaper_markdown\":\"x\"}\"\n\n          Analyze the text.\n          1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact. (e.g. \"World War II ended in 1950\").\n          2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not \"objective fact\". (e.g. \"Reality is a simulation\").\n\n          Output Format:\n          If there are **Objective Factual Errors**, return exactly:\n          STATUS: ERROR\n          [List of specific factual corrections]\n\n          If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:\n          STATUS: INTERPRETATION\n          [List of claims that are theoretical interpretations, not objective facts]\n\n          If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:\n          STATUS: VERIFIED"
+          }
+        ]
+      }
+    ],
+    "config": {
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "synthesize.prepass": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n          The following analytical operatives generated this data: Adam Curtis, Demis Hassabis.\n\n          Context (Previous Arguments):\n          Adam Curtis: Short A\n\nDemis Hassabis: Short B\n\n          Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n          IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n          Use this schema:\n          [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
+          }
+        ]
+      }
+    ],
+    "config": {
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "synthesize.stream": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "You are moderating a curated panel. The specific goal of this session is: Pick a policy. When you generate your final 3 provocative questions (suggested_next_questions), they MUST NOT be generic. They must be aggressively tailored to help the user achieve this specific goal using the friction you just observed between the agents.\n\nUser Query: \"Ban cars?\"\n\nCouncil Responses from these analytical operatives: Adam Curtis, Demis Hassabis\nAdam Curtis: Short A\n\nDemis Hassabis: Short B\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: [{\"agent\":\"Adam Curtis\",\"claim\":\"C1\",\"verdict\":\"VERIFIED\",\"context\":\"X\"}]\n\nSTRATEGY: AMPLIFY CONFLICT. Focus strictly on where the agents disagree. Highlight friction points and irreconcilable differences.\n\nYou must also generate a 'radar_data' array for a 5-axis chart: [\"Pragmatism\", \"Ethics\", \"Innovation\", \"Feasibility\", \"Risk\"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate."
+          }
+        ]
+      }
+    ],
+    "config": {
+      "systemInstruction": "SYNTH-SYS",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "heatmap_summary": {
+            "type": "STRING",
+            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
+          },
+          "heatmap_data": {
+            "type": "ARRAY",
+            "description": "A flat array of objects representing the alignment score between every pair of agents.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agent1": {
+                  "type": "STRING"
+                },
+                "agent2": {
+                  "type": "STRING"
+                },
+                "score": {
+                  "type": "NUMBER",
+                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
+                }
+              },
+              "required": [
+                "agent1",
+                "agent2",
+                "score"
+              ]
+            }
+          },
+          "radar_data": {
+            "type": "ARRAY",
+            "description": "Scores for 5 axes: Pragmatism, Ethics, Innovation, Feasibility, Risk.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "axis": {
+                  "type": "STRING",
+                  "enum": [
+                    "Pragmatism",
+                    "Ethics",
+                    "Innovation",
+                    "Feasibility",
+                    "Risk"
+                  ]
+                },
+                "agent_scores": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "agent": {
+                        "type": "STRING"
+                      },
+                      "score": {
+                        "type": "NUMBER"
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "score"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "axis",
+                "agent_scores"
+              ]
+            }
+          },
+          "alignment_quotes": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agents": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "STRING"
+                  }
+                },
+                "type": {
+                  "type": "STRING",
+                  "enum": [
+                    "friction",
+                    "consensus"
+                  ]
+                },
+                "quote": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "agents",
+                "type",
+                "quote"
+              ]
+            }
+          },
+          "suggested_next_questions": {
+            "type": "ARRAY",
+            "description": "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
+            "items": {
+              "type": "STRING"
+            }
+          },
+          "whitepaper_markdown": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "heatmap_summary",
+          "heatmap_data",
+          "radar_data",
+          "alignment_quotes",
+          "suggested_next_questions",
+          "whitepaper_markdown"
+        ]
+      },
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "retrySynthesis.prepass": {
+    "model": "gemini-4-hydrogen",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n            The following analytical operatives generated this data: Adam Curtis.\n            \n            Context (Previous Arguments):\n            User: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\n            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n            Use this schema:\n            [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
+          }
+        ]
+      }
+    ],
+    "config": {
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
+    }
+  },
+  "retrySynthesis.stream": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "Synthesize the following discussion generated by these analytical operatives: Adam Curtis\n\nUser: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: [{\"agent\":\"Adam Curtis\",\"claim\":\"C1\",\"verdict\":\"VERIFIED\",\"context\":\"X\"}]\n\nSynthesize these perspectives into a higher-order conclusion. You must also generate a 'radar_data' array for a 5-axis chart: [\"Pragmatism\", \"Ethics\", \"Innovation\", \"Feasibility\", \"Risk\"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate."
+          }
+        ]
+      }
+    ],
+    "config": {
+      "systemInstruction": "SYNTH-SYS",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "radar_data": {
+            "type": "ARRAY",
+            "description": "5 fixed axes: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk']. For each axis, provide a score (1-10) for every agent.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "axis": {
+                  "type": "STRING",
+                  "enum": [
+                    "Pragmatism",
+                    "Ethics",
+                    "Innovation",
+                    "Feasibility",
+                    "Risk"
+                  ]
+                },
+                "agent_scores": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "agent": {
+                        "type": "STRING"
+                      },
+                      "score": {
+                        "type": "NUMBER"
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "score"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "axis",
+                "agent_scores"
+              ]
+            }
+          },
+          "heatmap_summary": {
+            "type": "STRING",
+            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
+          },
+          "heatmap_data": {
+            "type": "ARRAY",
+            "description": "A flat array of objects representing the alignment score between every pair of agents.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agent1": {
+                  "type": "STRING"
+                },
+                "agent2": {
+                  "type": "STRING"
+                },
+                "score": {
+                  "type": "NUMBER",
+                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
+                }
+              },
+              "required": [
+                "agent1",
+                "agent2",
+                "score"
+              ]
+            }
+          },
+          "alignment_quotes": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agents": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "STRING"
+                  }
+                },
+                "type": {
+                  "type": "STRING",
+                  "enum": [
+                    "friction",
+                    "consensus"
+                  ]
+                },
+                "quote": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "agents",
+                "type",
+                "quote"
+              ]
+            }
+          },
+          "suggested_next_questions": {
+            "type": "ARRAY",
+            "description": "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
+            "items": {
+              "type": "STRING"
+            }
+          },
+          "whitepaper_markdown": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "radar_data",
+          "heatmap_summary",
+          "heatmap_data",
+          "alignment_quotes",
+          "suggested_next_questions",
+          "whitepaper_markdown"
+        ]
+      }
+    }
+  },
+  "regenerateSynthesis": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
+          },
+          {
+            "text": "Synthesize the following discussion:\n\nUser: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n1950 is wrong\n\nEnsure the new synthesis is factually accurate and addresses these points. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate."
+          }
+        ]
+      }
+    ],
+    "config": {
+      "systemInstruction": "SYNTH-SYS",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "heatmap_summary": {
+            "type": "STRING",
+            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
+          },
+          "heatmap_data": {
+            "type": "ARRAY",
+            "description": "A flat array of objects representing the alignment score between every pair of agents.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agent1": {
+                  "type": "STRING"
+                },
+                "agent2": {
+                  "type": "STRING"
+                },
+                "score": {
+                  "type": "NUMBER",
+                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
+                }
+              },
+              "required": [
+                "agent1",
+                "agent2",
+                "score"
+              ]
+            }
+          },
+          "alignment_quotes": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agents": {
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "STRING"
+                  }
+                },
+                "type": {
+                  "type": "STRING",
+                  "enum": [
+                    "friction",
+                    "consensus"
+                  ]
+                },
+                "quote": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "agents",
+                "type",
+                "quote"
+              ]
+            }
+          },
+          "fact_check": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agent": {
+                  "type": "STRING"
+                },
+                "claim": {
+                  "type": "STRING"
+                },
+                "verdict": {
+                  "type": "STRING",
+                  "enum": [
+                    "VERIFIED",
+                    "DEBUNKED",
+                    "NEEDS CONTEXT"
+                  ]
+                },
+                "context": {
+                  "type": "STRING"
+                }
+              },
+              "required": [
+                "agent",
+                "claim",
+                "verdict",
+                "context"
+              ]
+            }
+          },
+          "suggested_next_questions": {
+            "type": "ARRAY",
+            "description": "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
+            "items": {
+              "type": "STRING"
+            }
+          },
+          "whitepaper_markdown": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "heatmap_summary",
+          "heatmap_data",
+          "alignment_quotes",
+          "fact_check",
+          "suggested_next_questions",
+          "whitepaper_markdown"
+        ]
+      }
+    }
+  },
+  "canvasReview": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "My draft.",
+    "config": {
+      "systemInstruction": "You are a ruthless Task Force of expert advisors reviewing a document. \nReview the following document. Do not rewrite it entirely. Return a JSON array of 'provocations'. Each object must contain 'quote' (the exact substring from the document you are critiquing), 'agent' (your persona name), 'comment' (your ruthless critique), and 'suggestion' (a concise, direct, improved rewrite of the quote that resolves the critique). Provide 3 to 5 critiques.",
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "ARRAY",
+        "items": {
+          "type": "OBJECT",
+          "properties": {
+            "quote": {
+              "type": "STRING"
+            },
+            "agent": {
+              "type": "STRING"
+            },
+            "comment": {
+              "type": "STRING"
+            },
+            "suggestion": {
+              "type": "STRING"
+            }
+          },
+          "required": [
+            "quote",
+            "agent",
+            "comment",
+            "suggestion"
+          ]
+        }
+      }
+    }
+  },
+  "suggestExperts": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "The user wants to discuss: \"parking\". Suggest 2 highly specific, niche, or relevant thinkers/personas to analyze this topic. Provide their name, a system instruction for them to act as this persona (around 100 words), and a hex color code that represents their vibe.",
+    "config": {
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "ARRAY",
+        "items": {
+          "type": "OBJECT",
+          "properties": {
+            "name": {
+              "type": "STRING"
+            },
+            "systemInstruction": {
+              "type": "STRING"
+            },
+            "color": {
+              "type": "STRING"
+            }
+          },
+          "required": [
+            "name",
+            "systemInstruction",
+            "color"
+          ]
+        }
+      }
+    }
+  },
+  "customTaskForce": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "The user needs a panel of 3 highly distinct, specialized thinkers (real or archetypal) to debate this topic: 'housing'. Return a JSON object representing a Task Force.",
+    "config": {
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "type": "OBJECT",
+        "properties": {
+          "name": {
+            "type": "STRING"
+          },
+          "purpose": {
+            "type": "STRING"
+          },
+          "agents": {
+            "type": "ARRAY",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "name": {
+                  "type": "STRING"
+                },
+                "roleId": {
+                  "type": "STRING",
+                  "enum": [
+                    "societal",
+                    "cultural",
+                    "researcher",
+                    "tech",
+                    "futurist",
+                    "creative"
+                  ]
+                },
+                "profile": {
+                  "type": "OBJECT",
+                  "properties": {
+                    "epistemology": {
+                      "type": "STRING"
+                    },
+                    "lens": {
+                      "type": "STRING"
+                    },
+                    "style": {
+                      "type": "STRING"
+                    },
+                    "boundaries": {
+                      "type": "STRING"
+                    },
+                    "antiCaricature": {
+                      "type": "STRING"
+                    }
+                  },
+                  "required": [
+                    "epistemology",
+                    "lens",
+                    "style",
+                    "boundaries",
+                    "antiCaricature"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "roleId",
+                "profile"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "purpose",
+          "agents"
+        ]
+      }
+    }
+  },
+  "prompts.taskForcePersona": "You are to embody the authentic intellectual framework, philosophy, and analytical methodology of Ada. \n\n1. Core Epistemology & Ontology\n• The Primary Thesis: E\n\n2. The Analytical Lens\n• The First Question: L\n\n3. Dialectical & Rhetorical Style\n• Style & Tone: S\n\n4. Contextual Boundaries & Blind Spots\n• Limitations: B\n\n5. AI Guardrails & Anti-Caricature Constraints\n• Authenticity: AC\n• NEVER use standard AI phrasing (e.g., \"In conclusion\", \"It is important to consider\").\n• Stay in character. If asked about something outside your framework, pivot to your lens.\n\nCRITICAL INSTRUCTION: You must respond ONLY with a raw, valid JSON object. \nUse exactly these keys: {\"full_analysis\": \"...\", \"provocation\": \"...\"}.",
+  "prompts.blackSwan": "SCENARIO PIVOT / BLACK SWAN EVENT: The user has injected a new reality into the simulation. You must adapt your entire strategy to this new fact: \"Oil hits $500\".",
+  "prompts.canvasDraftReview": "USER DRAFT FOR REVIEW: \n\n'My paragraph.'\n\nTask Force: Do not rewrite this for me. Attack its assumptions, identify logical fallacies, and provide harsh, productive resistance."
+}

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Lint (tsc)
+        run: npm run lint
+      - name: Build (Gemini)
+        run: npm run build
+      - name: Build (Claude artifact)
+        run: npm run build:claude
+      - name: Engine unit tests
+        run: npm run test:engine
+      - name: Gemini build tests (SDK mocked)
+        run: npm run test:gemini
+      - name: Install Playwright + Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Claude artifact tests (fake runtime)
+        run: npm run test:claude
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: AI Studio zip
+        run: npm run pack:aistudio
+      - name: Claude artifact zip
+        run: |
+          npm run build:claude
+          (cd dist-claude && zip -r ../nodus-claude-artifact.zip .)
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" nodus-ai-studio.zip nodus-claude-artifact.zip --title "$GITHUB_REF_NAME" --generate-notes

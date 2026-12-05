@@ -12,6 +12,7 @@
     "clean": "rm -rf dist dist-claude nodus-ai-studio.zip",
     "pack:aistudio": "git archive --format=zip -o nodus-ai-studio.zip HEAD -- . ':!docs' ':!screenshots'",
     "lint": "tsc --noEmit",
+    "test:engine": "tsx tests/engine.test.mts",
     "test:gemini": "bash tests/run-gemini.sh",
     "test:claude": "npm run build:claude && node tests/claude-e2e.cjs"
   },

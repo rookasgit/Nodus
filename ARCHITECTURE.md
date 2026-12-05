@@ -15,6 +15,17 @@ Nodus is built as an experimental, client-side heavy React Co-Creation Studio, p
 
 ## Core Systems & Implementation Details
 
+### 0. The Engine Layer (`src/engine/`)
+All AI logic lives outside the React tree. `App.tsx` handlers are thin wrappers: they set state, call an engine function, and apply the result. Engine functions take plain inputs (agents, messages, settings, mode), an `ai` client (`getAI()`, so both builds route the same way) and callbacks (`onText`, `onPartial`/`onAgentText`, `onUsage`, `onFactCheckSources`), and return results; they never touch React state.
+* `prompts.ts`: every prompt and response schema the app sends. `App.tsx` contains no prompt text.
+* `debate.ts`: the opening round (one combined Task Force Orchestrator call), the debate round (one parallel call per agent), the Gavel rebuttal, card retry, deep dive and slider rewrite.
+* `factCheck.ts`: the Grounded Ledger pre-pass and the `STATUS:` checks.
+* `synthesis.ts`: new synthesis, synthesis retry, and regeneration with fact-check corrections.
+* `canvas.ts` (Task Force review of a draft) and `panels.ts` (suggested experts, generated Task Forces).
+* `shared.ts`: the `ai` client type, stream reading, attachments, partial-JSON card text.
+
+`tests/engine.test.mts` drives each function with a fake `ai` that records payloads; `tests/engine-payloads.snap.json` holds the exact payloads, so a prompt or schema change shows up as a reviewable diff.
+
 ### 1. Multi-Agent Orchestration & The War Room
 The foundation of the application sits in `appMode === 'LAB'` or `appMode === 'COUNCIL'`. Instead of passing user queries to a massive monolithic prompt, Nodus orchestrates arrays of distinct `CustomAgent` objects.
 * Each agent object carries its own `systemInstruction`, parameters, and deterministic constraints.
