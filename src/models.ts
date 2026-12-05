@@ -12,15 +12,22 @@ export const MODEL_IDS = {
   IMAGE_FALLBACK: 'gemini-3.1-flash-lite-image',
 } as const;
 
-// The Claude artifact build keeps the same IDs (so saved sessions work in both
-// builds) and maps them to Claude model tiers: quick / default / complex.
+// The Claude artifact build keeps the same app-level IDs (so saved sessions
+// work in both builds) and maps each to a named Claude model, with the
+// matching tier as the fallback when a viewer's plan cannot use that model.
 const IS_CLAUDE_BUILD = (import.meta as any).env?.MODE === 'claude';
+
+export const CLAUDE_MODELS: Record<string, { model: string; name: string; tier: 'quick' | 'default' | 'complex'; effort?: 'low' | 'medium' | 'high' }> = {
+  [MODEL_IDS.FAST]: { model: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', tier: 'quick' },
+  [MODEL_IDS.BALANCED]: { model: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', tier: 'default' },
+  [MODEL_IDS.DEEP]: { model: 'claude-opus-5-5', name: 'Claude Opus 5.5', tier: 'complex', effort: 'high' },
+};
 
 export const MODELS: { id: string; name: string }[] = IS_CLAUDE_BUILD
   ? [
-      { id: MODEL_IDS.FAST, name: 'Claude Quick (Fast)' },
-      { id: MODEL_IDS.BALANCED, name: 'Claude Default (Balanced)' },
-      { id: MODEL_IDS.DEEP, name: 'Claude Complex (Deep Reasoning)' },
+      { id: MODEL_IDS.FAST, name: 'Claude Haiku 5.5 (Fast)' },
+      { id: MODEL_IDS.BALANCED, name: 'Claude Sonnet 5.5 (Balanced)' },
+      { id: MODEL_IDS.DEEP, name: 'Claude Opus 5.5 (Deep Reasoning)' },
     ]
   : [
       { id: MODEL_IDS.FAST, name: 'Gemini 3.1 Flash Lite (Fast)' },

@@ -6,6 +6,25 @@ import { BrutalistHeatmap } from "./BrutalistHeatmap";
 import { SpectrumRadar } from "./SpectrumRadar";
 import { LAB_ROLES, ROLES } from "../agents";
 import { ExtractableText } from "./ExtractableText";
+import { useServedModels } from '../lib/modelUsage';
+import { IS_CLAUDE_ARTIFACT } from '../lib/platform';
+
+/** Which models actually answered this session (fallbacks included). */
+const ServedModels: React.FC = () => {
+  const served = useServedModels();
+  if (served.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <div className="text-gray-400">MODELS THAT ANSWERED:</div>
+      {served.map((e) => (
+        <div key={e.requested + e.served} className={`flex justify-between mt-1 ${e.requested !== e.served ? 'text-amber-400' : ''}`}>
+          <span>{e.requested === e.served ? e.served : `${e.requested} → ${e.served}`}</span>
+          <span>{e.calls} CALL{e.calls === 1 ? '' : 'S'}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 interface AlignmentQuote {
   agents: string[];
@@ -172,7 +191,8 @@ export function Synthesizer({
                   const siteName = src.url
                     ? new URL(src.url).hostname.replace("www.", "")
                     : "External Source";
-                  const faviconUrl = src.url
+                  // The artifact sandbox blocks remote images, so no favicons there.
+                  const faviconUrl = src.url && !IS_CLAUDE_ARTIFACT
                     ? `https://www.google.com/s2/favicons?domain=${siteName}&sz=16`
                     : "";
                   return (
@@ -387,6 +407,7 @@ export function Synthesizer({
               </span>
               <span>SYNTHESIZER OUTPUT: {sessionTokens.synthOutput} T</span>
             </div>
+            <ServedModels />
             <div className="flex justify-between mt-4 text-lime-400 font-bold border-t border-gray-800 pt-2">
               <span>TOTAL SESSION USAGE:</span>
               <span>

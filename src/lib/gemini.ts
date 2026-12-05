@@ -5,6 +5,7 @@
 
 import { IS_CLAUDE_ARTIFACT, AI_FEATURES } from './platform';
 import { claudeGenerateContent, claudeGenerateContentStream } from './claudeProvider';
+import { webSearch } from './webSearch';
 
 // Mirror of the SDK's schema Type enum (string values are what the API expects).
 export enum Type {
@@ -205,6 +206,13 @@ export async function calculateQueryCost(model: string, payload: any): Promise<n
 
 export async function fetchLiveContext(userPrompt: string): Promise<string> {
   if (!AI_FEATURES.webSearch) return "";
+  if (IS_CLAUDE_ARTIFACT) {
+    // Claude build: live results from the viewer's Exa connector.
+    const r = await webSearch(userPrompt, 8);
+    if (!r) return "";
+    const today = new Date().toISOString().slice(0, 10);
+    return `Live web search results retrieved ${today} for "${r.query}":\n${r.text}`;
+  }
   try {
     const res = await postJSON('/api/gemini/live-context', { userPrompt });
     const data = await res.json();

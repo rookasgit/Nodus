@@ -66,7 +66,11 @@ The same app also builds as a claude.ai artifact that runs on the viewer's own C
 npm run build:claude   # outputs dist-claude/
 ```
 
-Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user` and `downloads` capabilities. Differences from the Gemini build: no live web search (News Mode is hidden; Grounded Ledger verdicts come from model knowledge, without sources), no infographic image generation, and token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
+Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user`, `downloads` and `mcp` capabilities (`mcp: {servers: [{server: "Exa", tools: ["web_search_exa"]}]}`).
+
+- **Models:** Fast, Balanced and Deep map to Claude Haiku 5.5, Claude Sonnet 5.5 and Claude Opus 5.5. If a viewer's plan can't use one, Claude answers on the matching tier instead, and the Synthesizer's telemetry shows which model actually answered.
+- **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Without it, News Mode shows "CONNECT EXA" and agents answer from model knowledge.
+- **Not in this build:** infographic image generation. Token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
 
 The key is read by `server.ts` only; all Gemini calls are proxied through `/api/gemini/*`. For production: `npm run build && npm start`.
 

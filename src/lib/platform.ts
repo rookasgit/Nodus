@@ -9,8 +9,9 @@ export const IS_CLAUDE_ARTIFACT = import.meta.env?.MODE === 'claude';
 
 /** What the active AI backend can do. UI hides features the backend lacks. */
 export const AI_FEATURES = {
-  // Google Search grounding (News Mode live context, sourced Grounded Ledger)
-  webSearch: !IS_CLAUDE_ARTIFACT,
+  // Web search (News Mode live context, sourced Grounded Ledger). In the Claude
+  // build it runs through the viewer's Exa connector, when connected (see webSearch.ts).
+  webSearch: true,
   // Infographic poster generation
   imageGeneration: !IS_CLAUDE_ARTIFACT,
 };

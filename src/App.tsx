@@ -15,8 +15,9 @@ import { ExportArtifactBlock } from './components/ExportArtifactBlock';
 import { CanvasEditor, MarginNote } from './components/CanvasEditor';
 import { getAI, withRetry, calculateQueryCost, fetchLiveContext, withStreamTimeout, generateImage, Type } from './lib/gemini';
 import { MODEL_IDS, migrateModelId } from './models';
-import { AI_FEATURES, saveFile, safeStorage } from './lib/platform';
+import { AI_FEATURES, IS_CLAUDE_ARTIFACT, saveFile, safeStorage } from './lib/platform';
 import { CloudStore } from './lib/cloudStore';
+import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
 import { extractPartialField, parseAgentResponse, parseSynthesizerResponse } from './lib/streamExtractor';
 import { resilientJSONParse } from './utils/jsonParser';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
@@ -153,6 +154,11 @@ export default function App() {
   const [showQuotaError, setShowQuotaError] = useState(false);
   const [isExtractMode, setIsExtractMode] = useState(false);
   const [isNewsModeEnabled, setIsNewsModeEnabled] = useState(false);
+  // Claude build: web search works only when the viewer has connected Exa.
+  const [webSearchReady, setWebSearchReady] = useState(!IS_CLAUDE_ARTIFACT);
+  useEffect(() => {
+    if (IS_CLAUDE_ARTIFACT) isWebSearchAvailable().then(setWebSearchReady);
+  }, []);
   const [sessionTokens, setSessionTokens] = useState({ agentInput: 0, agentOutput: 0, synthInput: 0, synthOutput: 0 });
   const [pendingInfographicPrompt, setPendingInfographicPrompt] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
@@ -4415,10 +4421,10 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
   // Visuals: If in LAB, force it to look enabled (green). Otherwise, use user preference.
   isNewsModeEnabled={appMode === 'LAB' || isNewsModeEnabled}
   // Action: Always pass a function so the button renders, but make it do nothing in LAB mode.
-  // Hidden when the backend has no web search (Claude artifact build)
   onToggleNewsMode={AI_FEATURES.webSearch ? () => {
     if (appMode === 'COUNCIL') setIsNewsModeEnabled(!isNewsModeEnabled);
   } : undefined}
+  newsModeUnavailableHint={webSearchReady ? undefined : SEARCH_SETUP_HINT}
   isExtractMode={isExtractMode}
   onToggleExtractMode={() => setIsExtractMode(!isExtractMode)}
   isDesktopCanvasOpen={isDesktopCanvasOpen}

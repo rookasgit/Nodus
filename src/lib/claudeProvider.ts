@@ -3,13 +3,16 @@
 // Gemini-shaped payloads the app builds into calls to the claude.ai artifact
 // runtime's `sample` capability (which runs on the viewer's own Claude account).
 
-import { migrateModelId, MODEL_IDS } from '../models';
+import { migrateModelId, MODEL_IDS, CLAUDE_MODELS } from '../models';
 import { useCapability } from './platform';
+import { recordServedModel } from './modelUsage';
+import { isWebSearchAvailable, webSearch, deriveSearchQuery, toGroundingMetadata, type WebSource } from './webSearch';
 import type { GeminiPayload, GeminiGenerateResponse, GeminiStreamChunk } from './gemini';
 
 type Turn = { role: 'user' | 'assistant'; content: string };
-type SampleFn = ((input: string | Turn[], opts?: any) => Promise<{ text: string; truncated: boolean }>) & {
-  limits?: () => Promise<{ images?: { maxCount: number; mediaTypes: string[] } }>;
+type SampleResult = { text: string; truncated: boolean; modelApplied?: string; modelTierApplied?: string };
+type SampleFn = ((input: string | Turn[], opts?: any) => Promise<SampleResult>) & {
+  limits?: () => Promise<{ images?: { maxCount: number; mediaTypes: string[] }; tools?: { maxCount: number } }>;
 };
 
 const KEEPALIVE_MS = 10000;
@@ -50,11 +53,20 @@ function toClaudeError(e: any): ClaudeError {
   return new ClaudeError(`[Claude:${code}] ${message}`, code, e?.text);
 }
 
-function tierFor(model: string | undefined): 'quick' | 'default' | 'complex' {
-  const id = migrateModelId(model || MODEL_IDS.BALANCED);
-  if (id === MODEL_IDS.FAST) return 'quick';
-  if (id === MODEL_IDS.DEEP) return 'complex';
-  return 'default';
+function claudeModelFor(model: string | undefined) {
+  const id = migrateModelId(model || MODEL_IDS.BALANCED) as string;
+  return CLAUDE_MODELS[id] ?? CLAUDE_MODELS[MODEL_IDS.BALANCED];
+}
+
+const TIER_LABEL: Record<string, string> = { quick: 'Claude quick tier', default: 'Claude default tier', complex: 'Claude complex tier' };
+
+/** Record which model answered: the named one, or the tier the platform fell back to. */
+function noteServed(requested: ReturnType<typeof claudeModelFor>, result?: SampleResult) {
+  if (!result) return;
+  const served = result.modelApplied
+    ? (Object.values(CLAUDE_MODELS).find((m) => m.model === result.modelApplied)?.name ?? result.modelApplied)
+    : `${TIER_LABEL[result.modelTierApplied || requested.tier] || 'Claude'} (fallback)`;
+  recordServedModel(requested.name, served);
 }
 
 function base64ToBytes(data: string): Uint8Array {
@@ -137,15 +149,20 @@ function systemText(si: any): string {
   return '';
 }
 
-async function buildRequest(payload: GeminiPayload) {
+const NO_WEB_NOTE =
+  'You have no web access in this environment. Answer from your own knowledge, say when something may be out of date, and never claim to have checked live sources.';
+
+async function buildRequest(payload: GeminiPayload, mode: 'generate' | 'stream') {
   const sample = await getSample();
   const config = payload.config || {};
 
   let imageTypes: string[] | null = null;
+  let toolsSupported = false;
   try {
     const limits = await sample.limits?.();
     imageTypes = limits?.images?.mediaTypes ?? null;
-  } catch { /* no images */ }
+    toolsSupported = !!limits?.tools;
+  } catch { /* no images, no tools */ }
 
   const { turns, images } = convertContents(payload.contents, imageTypes);
 
@@ -154,11 +171,40 @@ async function buildRequest(payload: GeminiPayload) {
   if (system) {
     preface.push(`ROLE AND INSTRUCTIONS (follow these for the whole task):\n${system}`);
   }
+
+  // Google Search grounding becomes web search through the viewer's Exa connector.
+  const sources: WebSource[] = [];
+  let tools: any[] | undefined;
   const usesSearch = Array.isArray(config.tools) && config.tools.some((t: any) => t?.googleSearch);
-  if (usesSearch) {
-    preface.push(
-      'You have no web access in this environment. Answer from your own knowledge, say when something may be out of date, and never claim to have checked live sources.'
-    );
+  if (usesSearch && (await isWebSearchAvailable())) {
+    const lastUser = [...turns].reverse().find((t) => t.role === 'user')?.content || '';
+    if (mode === 'generate' && toolsSupported) {
+      // Fact-checking: let Claude search as it verifies each claim.
+      tools = [{
+        name: 'web_search',
+        description: 'Search the live web. Returns result titles, URLs, dates and excerpts. Use it to verify facts and find current data.',
+        inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'A focused search query' } }, required: ['query'] },
+        execute: async (input: { [k: string]: unknown }, ctx: { signal: AbortSignal }) => {
+          const r = await webSearch(String(input.query ?? ''), 5, ctx.signal);
+          if (!r) throw new Error('Web search is unavailable right now.');
+          for (const s of r.sources) if (!sources.some((x) => x.url === s.url)) sources.push(s);
+          return r.text.slice(0, 8000);
+        },
+      }];
+      preface.push('You have a web_search tool (Google Search is not available; use web_search instead). Verify facts against current sources with a few focused searches before answering. Do not narrate your searching: write only the final answer, in the format requested.');
+    } else if (/CURRENT GLOBAL CONTEXT/.test(lastUser)) {
+      preface.push('Live web results are included in the prompt under CURRENT GLOBAL CONTEXT. Use them for current facts; you have no other web access.');
+    } else {
+      const r = await webSearch(deriveSearchQuery(lastUser));
+      if (r) {
+        sources.push(...r.sources);
+        preface.push(`WEB SEARCH RESULTS (retrieved just now for "${r.query}"; Google Search is not available, use these instead). Use them for current facts and name the source when you rely on one:\n${r.text}`);
+      } else {
+        preface.push(NO_WEB_NOTE);
+      }
+    }
+  } else if (usesSearch) {
+    preface.push(NO_WEB_NOTE);
   }
 
   const suffix: string[] = [];
@@ -176,22 +222,30 @@ async function buildRequest(payload: GeminiPayload) {
   if (input.length === 0 || input[0].role !== 'user') input.unshift({ role: 'user', content: 'Continue.' });
   if (input[input.length - 1].role !== 'user') input.push({ role: 'user', content: 'Continue.' });
 
-  const options: any = { modelTier: tierFor(payload.model), cache: false };
+  const requested = claudeModelFor(payload.model);
+  const options: any = { model: requested.model, modelTier: requested.tier, cache: false };
+  if (requested.effort) options.effort = requested.effort;
   if (images.length) options.images = images;
+  if (tools) options.tools = tools;
 
   const inputChars = input.reduce((n, t) => n + t.content.length, 0);
-  return { sample, input, options, inputChars };
+  return { sample, input, options, inputChars, requested, sources };
 }
 
 const estimateTokens = (chars: number) => Math.ceil(chars / 4);
 
 export async function claudeGenerateContent(payload: GeminiPayload): Promise<GeminiGenerateResponse> {
-  const { sample, input, options, inputChars } = await buildRequest(payload);
+  const { sample, input, options, inputChars, requested, sources } = await buildRequest(payload, 'generate');
   try {
-    const { text } = await sample(input, options);
+    const result = await sample(input, options);
+    noteServed(requested, result);
+    const { text } = result;
     return {
       text,
-      candidates: [{ content: { role: 'model', parts: [{ text }] } }],
+      candidates: [{
+        content: { role: 'model', parts: [{ text }] },
+        ...(sources.length ? { groundingMetadata: toGroundingMetadata(sources) } : {}),
+      }],
       usageMetadata: { promptTokenCount: estimateTokens(inputChars), candidatesTokenCount: estimateTokens(text.length) },
     };
   } catch (e) {
@@ -200,7 +254,7 @@ export async function claudeGenerateContent(payload: GeminiPayload): Promise<Gem
 }
 
 export async function claudeGenerateContentStream(payload: GeminiPayload): Promise<AsyncGenerator<GeminiStreamChunk>> {
-  const { sample, input, options, inputChars } = await buildRequest(payload);
+  const { sample, input, options, inputChars, requested, sources } = await buildRequest(payload, 'stream');
 
   const queue: string[] = [];
   let finished = false;
@@ -209,7 +263,7 @@ export async function claudeGenerateContentStream(payload: GeminiPayload): Promi
   const notify = () => { const w = wake; wake = null; w?.(); };
 
   sample(input, { ...options, onText: ({ delta }: { delta: string }) => { queue.push(delta); notify(); } }).then(
-    () => { finished = true; notify(); },
+    (result) => { noteServed(requested, result); finished = true; notify(); },
     (e) => { failure = toClaudeError(e); finished = true; notify(); }
   );
 
@@ -224,7 +278,11 @@ export async function claudeGenerateContentStream(payload: GeminiPayload): Promi
       }
       if (finished) {
         if (failure) throw failure;
-        yield { text: '', usageMetadata: { promptTokenCount: estimateTokens(inputChars), candidatesTokenCount: estimateTokens(outChars) } };
+        yield {
+          text: '',
+          usageMetadata: { promptTokenCount: estimateTokens(inputChars), candidatesTokenCount: estimateTokens(outChars) },
+          ...(sources.length ? { candidates: [{ groundingMetadata: toGroundingMetadata(sources) }] } : {}),
+        };
         return;
       }
       // Wait for more text. Claude can think (or wait on the consent dialog) for a

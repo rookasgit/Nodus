@@ -14,6 +14,8 @@ interface ChatInputProps {
   isSuggesting?: boolean;
   isNewsModeEnabled?: boolean;
   onToggleNewsMode?: () => void;
+  /** When set, web search is not connected: the News Mode button shows this as its hint and stays off. */
+  newsModeUnavailableHint?: string;
   appMode?: 'COUNCIL' | 'LAB';
   value?: string;
   onChange?: (value: string) => void;
@@ -23,7 +25,7 @@ interface ChatInputProps {
   onToggleDesktopCanvas?: () => void;
 }
 
-export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disabled, isSuggesting, isNewsModeEnabled, onToggleNewsMode, appMode, value, onChange, isExtractMode, onToggleExtractMode, isDesktopCanvasOpen, onToggleDesktopCanvas }) => {
+export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disabled, isSuggesting, isNewsModeEnabled, onToggleNewsMode, newsModeUnavailableHint, appMode, value, onChange, isExtractMode, onToggleExtractMode, isDesktopCanvasOpen, onToggleDesktopCanvas }) => {
   const [internalText, setInternalText] = useState('');
   const text = value !== undefined ? value : internalText;
   const setText = onChange || setInternalText;
@@ -105,7 +107,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disable
         </div>
       )}
       <div className="flex items-center gap-2 mb-2">
-         {onToggleNewsMode && (
+         {onToggleNewsMode && newsModeUnavailableHint && (
+            <span
+              title={newsModeUnavailableHint}
+              className="text-[10px] font-mono uppercase tracking-widest px-2 py-1 border bg-zinc-900 border-zinc-800 text-zinc-600 cursor-help"
+            >
+              [ NEWS MODE: CONNECT EXA ]
+            </span>
+         )}
+         {onToggleNewsMode && !newsModeUnavailableHint && (
             <button
               type="button"
               onClick={!isNewsLocked ? onToggleNewsMode : undefined}
