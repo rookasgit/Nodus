@@ -6,7 +6,7 @@ The most valuable thing an AI tool can do is make your thinking harder, not easi
 
 ![Nodus empty state](screenshots/Screenshot%202026-04-24%20145803.png)
 
-You can test it directly here with your Google account: [https://ai.studio/apps/a93f47da-3e1c-4f6f-90fe-947817306510](https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0?fullscreenApplet=true)
+You can test it directly here with your Google account: [https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0](https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0)
 
 ## Core Pillars
 
