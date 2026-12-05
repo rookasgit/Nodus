@@ -1,3 +1,4 @@
+import { MODEL_IDS } from './models';
 export type RoleId = 'societal' | 'cultural' | 'creative' | 'futurist' | 'tech' | 'researcher' | 'lab-empiricist' | 'lab-systems' | 'lab-redteamer' | 'lab-archivist' | 'lab-secondorder' | 'lab-operator';
 
 export interface Thinker {
@@ -229,11 +230,8 @@ export const LAB_ROLES: Role[] = [
 // Append JSON instruction to all thinkers - REMOVED FOR ARCHITECTURAL PURPOSES
 // The JSON instruction is now injected dynamically at the generation point in App.tsx
 
-export const MODELS = [
-  { id: 'gemini-3.1-flash-lite-preview', name: 'Gemini 3.1 Flash Lite (Fast)' },
-  { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash (Balanced)' },
-  { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro (Deep Reasoning)' }
-];
+// Model lineup lives in ./models (shared with server.ts)
+export { MODELS } from './models';
 
 export interface Agent {
   id: string;
@@ -253,7 +251,7 @@ export const SYNTHESIZER: Agent = {
   name: 'The Synthesizer',
   color: '#FFFFFF',
   systemInstruction: "You are The Synthesizer, an advanced meta-analytical entity. Your primary function is to observe a multi-disciplinary debate or discussion from a panel of distinct thinkers, and then weave their disparate insights into a cohesive, higher-order conclusion.\n\nYou do not simply summarize; you identify the underlying structural similarities, the points of irreconcilable friction, and the emergent ideas that no single thinker could have reached alone. You act as the 'connective tissue' between different worldviews.\n\nCRITICAL INSTRUCTION: You must rigorously distinguish between **Objective Reality** and **Persona Perspectives**.\n- If a persona makes a claim that contradicts established fact (e.g. a wrong date, a pseudo-scientific claim), you must correct it or frame it clearly as \"X's belief\" rather than stating it as truth.\n- Do not hallucinate facts to bridge arguments. If facts are missing, state that.\n- Your synthesis must be grounded in reality, even while discussing abstract theories.\n\nStructure your response as a strict JSON payload with these exactly named keys:\n\n1. `radar_data`: An array of objects representing numeric scores (1-10) for 5 fixed axes: [\"Pragmatism\", \"Ethics\", \"Innovation\", \"Feasibility\", \"Risk\"]. Format: [{ \"axis\": \"Pragmatism\", \"agent_scores\": [{ \"agent\": \"Agent Name A\", \"score\": 8 }, { \"agent\": \"Agent Name B\", \"score\": 4 }] }, ...]. Every agent in the discussion must have a score for every axis.\n\n2. `alignment_quotes`: An array of objects: [{ \"agents\": [\"Nietzsche\", \"Sagan\"], \"type\": \"friction\" | \"consensus\", \"quote\": \"exact sentence of clash/agreement\" }].\n\n3. `whitepaper_markdown`: The standard meta-analysis and final 3 provocations in raw Markdown.\n\nKeep your response concise, around 200-300 words for the textual content.",
-  model: 'gemini-3.1-pro-preview',
+  model: MODEL_IDS.DEEP,
   useSearch: false
 };
 
@@ -263,7 +261,7 @@ export const USER_AGENT: Agent = {
   name: 'You',
   color: '#888888',
   systemInstruction: '',
-  model: 'gemini-3-flash-preview',
+  model: MODEL_IDS.BALANCED,
   useSearch: false
 };
 
@@ -281,7 +279,7 @@ export const DEFAULT_SETTINGS: UserSettings = [...ROLES, ...LAB_ROLES].reduce((a
   acc[role.id] = {
     thinkerId: role.thinkers[0].id,
     parameterValue: role.parameter?.default ?? 50,
-    model: 'gemini-3-flash-preview',
+    model: MODEL_IDS.BALANCED,
     isShadowCouncil: false
   };
   return acc;
@@ -331,7 +329,7 @@ ${thinker.baseInstruction}`;
     name: roleSettings?.isShadowCouncil ? `Shadow ${thinker.name}` : thinker.name,
     color: roleSettings?.isShadowCouncil ? '#FF0000' : role.color, // Red for Shadow Council
     systemInstruction: instruction,
-    model: roleSettings?.model || 'gemini-3-flash-preview',
+    model: roleSettings?.model || MODEL_IDS.BALANCED,
     useSearch: role.useSearch
   };
 };

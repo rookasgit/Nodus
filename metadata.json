@@ -2,5 +2,7 @@
   "name": "Nodus",
   "description": "Strategic Synthesis Engine with Session Resolution & Decision Retrospective",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

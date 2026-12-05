@@ -48,5 +48,19 @@ Known rough edges: UI/UX, flow and consistency between desktop and mobile. Contr
 
 ---
 
+## Run Locally
+
+**Prerequisites:** Node.js 22+ and a Gemini API key.
+
+```bash
+npm install
+cp .env.example .env   # then set GEMINI_API_KEY
+npm run dev            # http://localhost:3000
+```
+
+The key is read by `server.ts` only; all Gemini calls are proxied through `/api/gemini/*`. For production: `npm run build && npm start`.
+
+---
+
 ## Technical Overview
 *Please see [ARCHITECTURE.md](./ARCHITECTURE.md) and [MANIFESTO.md](./MANIFESTO.md) for deeper implementation details regarding our Fuzzy Matching algorithms and strict JSON Coercion implementations.*

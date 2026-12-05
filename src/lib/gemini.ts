@@ -1,13 +1,149 @@
-import { GoogleGenAI } from "@google/genai";
+// Browser-side Gemini client. Every call is proxied through server.ts (/api/gemini/*),
+// so the API key stays on the server and the @google/genai SDK is not bundled.
 
-export const getAI = () => new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// Mirror of the SDK's schema Type enum (string values are what the API expects).
+export enum Type {
+  TYPE_UNSPECIFIED = "TYPE_UNSPECIFIED",
+  STRING = "STRING",
+  NUMBER = "NUMBER",
+  INTEGER = "INTEGER",
+  BOOLEAN = "BOOLEAN",
+  ARRAY = "ARRAY",
+  OBJECT = "OBJECT",
+  NULL = "NULL",
+}
 
-export async function withRetry<T>(fn: () => Promise<T>, retries = 3, delay = 1000): Promise<T> {
+export interface GeminiPayload {
+  model: string;
+  contents: any;
+  config?: any;
+}
+
+export interface UsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+}
+
+export interface GeminiGenerateResponse {
+  text: string;
+  candidates?: any[];
+  usageMetadata?: UsageMetadata | null;
+}
+
+export interface GeminiStreamChunk {
+  text?: string;
+  candidates?: any[];
+  usageMetadata?: UsageMetadata | null;
+}
+
+class GeminiProxyError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function postJSON(url: string, body: unknown): Promise<Response> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let errMsg = `Gemini request failed with status ${res.status}`;
+    try {
+      const errData = await res.json();
+      if (errData?.error) errMsg = errData.error;
+    } catch {
+      // non-JSON error body
+    }
+    throw new GeminiProxyError(errMsg, res.status);
+  }
+  return res;
+}
+
+async function generateContent(payload: GeminiPayload): Promise<GeminiGenerateResponse> {
+  const res = await postJSON('/api/gemini/generate', payload);
+  return res.json();
+}
+
+function parseSSEData(line: string): GeminiStreamChunk | 'done' | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('data:')) return null;
+  const dataStr = trimmed.slice(5).trim();
+  if (!dataStr) return null;
+  if (dataStr === '[DONE]') return 'done';
+  let parsed: any;
+  try {
+    parsed = JSON.parse(dataStr);
+  } catch {
+    return null;
+  }
+  if (parsed?.error) {
+    throw new GeminiProxyError(parsed.error, parsed.status || 500);
+  }
+  // Keepalives become empty chunks so withStreamTimeout resets while the model thinks.
+  if (parsed?.keepalive) return { text: '' };
+  return parsed;
+}
+
+async function generateContentStream(payload: GeminiPayload): Promise<AsyncGenerator<GeminiStreamChunk>> {
+  const res = await postJSON('/api/gemini/stream', payload);
+  if (!res.body) {
+    throw new Error('Response stream has no body');
+  }
+  const body = res.body;
+
+  async function* streamGenerator(): AsyncGenerator<GeminiStreamChunk> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const chunk = parseSSEData(line);
+          if (chunk === 'done') return;
+          if (chunk) yield chunk;
+        }
+      }
+      const tail = parseSSEData(buffer);
+      if (tail && tail !== 'done') yield tail;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  return streamGenerator();
+}
+
+export const getAI = () => ({
+  models: {
+    generateContent,
+    generateContentStream,
+  },
+});
+
+export async function generateImage(prompt: string): Promise<string> {
+  const res = await postJSON('/api/gemini/image', { prompt });
+  const data = await res.json();
+  return data.imageUrl || '';
+}
+
+// The server already retries 429/503 with backoff; this covers transient
+// network failures between the browser and the server.
+export async function withRetry<T>(fn: () => Promise<T>, retries = 1, delay = 1000): Promise<T> {
   try {
     return await fn();
   } catch (error: any) {
-    const isQuotaError = error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED');
-    if (isQuotaError && retries > 0) {
+    const isQuotaError = error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED') || error?.status === 429;
+    const isNetworkError = error instanceof TypeError;
+    if ((isQuotaError || isNetworkError) && retries > 0) {
       await new Promise(resolve => setTimeout(resolve, delay));
       return withRetry(fn, retries - 1, delay * 2);
     }
@@ -20,9 +156,9 @@ export async function* withStreamTimeout<T>(
   timeoutMs: number = 60000
 ): AsyncIterable<T> {
   const iterator = asyncIterable[Symbol.asyncIterator]();
-  
+
   while (true) {
-    let timeoutId: NodeJS.Timeout | undefined;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
         reject(new Error(`Stream chunk timeout after ${timeoutMs}ms`));
@@ -46,25 +182,11 @@ export async function* withStreamTimeout<T>(
   }
 }
 
-
 export async function calculateQueryCost(model: string, payload: any): Promise<number> {
   try {
-    const ai = getAI();
-    
-    // Create a shallow copy of the payload
-    const countPayload = { ...payload };
-    
-    // Remove systemInstruction and tools from config if present, as countTokens doesn't support them in config
-    if (countPayload.config) {
-      const { systemInstruction, tools, ...restConfig } = countPayload.config;
-      countPayload.config = restConfig;
-    }
-
-    const response = await ai.models.countTokens({
-      model,
-      ...countPayload
-    });
-    return response.totalTokens || 0;
+    const res = await postJSON('/api/gemini/count-tokens', { model, contents: payload?.contents });
+    const data = await res.json();
+    return data.totalTokens || 0;
   } catch (error) {
     console.error("Error calculating token count:", error);
     return 0;
@@ -73,19 +195,9 @@ export async function calculateQueryCost(model: string, payload: any): Promise<n
 
 export async function fetchLiveContext(userPrompt: string): Promise<string> {
   try {
-    const ai = getAI();
-    
-    // Using gemini-3-flash-preview which supports googleSearch grounding.
-    const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
-      contents: userPrompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        systemInstruction: "You are a neutral global news aggregator. Search the web for the user's topic and provide a concise, highly factual, 3-bullet-point summary of the current reality. Do not offer opinions."
-      }
-    });
-
-    return response.text || "";
+    const res = await postJSON('/api/gemini/live-context', { userPrompt });
+    const data = await res.json();
+    return data.text || "";
   } catch (error) {
     console.error("Error fetching live context:", error);
     return ""; // Return empty string on failure so the app continues without it

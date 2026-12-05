@@ -6,7 +6,7 @@ Nodus is built as an experimental, client-side heavy React Co-Creation Studio, p
 * **Framework:** React 19 / Vite / TypeScript
 * **Styling:** Tailwind CSS + Framer Motion (for viewport transitions/animations).
 * **Charts/Viz:** `recharts` (for the Spectrum Radar) and `echarts-for-react` (for Alignment Heatmaps), mapping structured LLM output to visualization components.
-* **LLM Engine:** `@google/genai` (utilizing Gemini 3.1/3.0 Pro/Flash, and Gemini 2.5 Flash for image generation).
+* **LLM Engine:** `@google/genai` 3.x, called only from `server.ts`. The browser talks to `/api/gemini/*` (generate, SSE stream, image, live-context, count-tokens), so the API key never ships in the client bundle. Model lineup lives in `src/models.ts`: Gemini 3.1 Flash Lite (Fast), Gemini 4 Hydrogen (Balanced), Gemini 4 Hydrogen with `thinkingLevel: XHIGH` (Deep Reasoning), and Nano Banana 2.1 (falling back to 3.1 Flash Lite Image) for infographics. Retired model IDs in saved settings/sessions are migrated on load.
 * **Fuzzy Matching:** Custom Whitespace-Agnostic Fuzzy Registration (regex-based) for resilient document anchoring.
 * **Persistence:** idb-keyval (IndexedDB) for high-capacity, non-blocking session storage and local-first migration.
 

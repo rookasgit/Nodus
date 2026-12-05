@@ -1,6 +1,7 @@
 import React from 'react';
 import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, getActiveAgent } from '../agents';
 import { X } from 'lucide-react';
+import { MODEL_IDS } from '../models';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -94,7 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
                   <div>
                     <label className="block text-xs uppercase tracking-wider text-zinc-500 mb-2">Model</label>
                     <select 
-                      value={currentSettings.model || 'gemini-3-flash-preview'}
+                      value={currentSettings.model || MODEL_IDS.BALANCED}
                       onChange={(e) => handleChange(role.id, 'model', e.target.value)}
                       className="w-full bg-black border border-zinc-800 text-[#F4F4F0] p-3 font-sans text-sm focus:outline-none focus:border-zinc-500"
                     >

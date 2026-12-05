@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Sparkles } from 'lucide-react';
 import { ROLES, LAB_ROLES, MODELS, UserSettings, CustomAgent, getActiveAgent } from '../agents';
 import { getAI, withRetry } from '../lib/gemini';
+import { MODEL_IDS } from '../models';
 
 interface Props {
   isOpen: boolean;
@@ -36,7 +37,7 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
       const agent = getActiveAgent('synthesizer', roleSettings);
       setName(agent.name);
       setInstruction(agent.systemInstruction);
-      setModel(agent.model || MODELS[2].id); // Default to Pro 3.1 for Synthesizer
+      setModel(agent.model || MODELS[2].id); // Default to Deep Reasoning for Synthesizer
       setColor(agent.color);
     } else {
       const currentRoles = appMode === 'LAB' ? LAB_ROLES : ROLES;
@@ -60,7 +61,7 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
     setIsGenerating(true);
     try {
       const response = await withRetry(() => getAI().models.generateContent({
-        model: 'gemini-3.1-pro-preview',
+        model: MODEL_IDS.DEEP,
         contents: `Generate a system prompt for an AI persona acting as: ${name}.
         Use the following "Authentic Intellectual Architecture Template" to structure the prompt. Fill in the bracketed sections with deep research about ${name}.
         

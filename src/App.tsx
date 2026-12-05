@@ -13,8 +13,8 @@ import { BranchModal } from './components/BranchModal';
 import { EmptyState } from './components/EmptyState';
 import { ExportArtifactBlock } from './components/ExportArtifactBlock';
 import { CanvasEditor, MarginNote } from './components/CanvasEditor';
-import { GoogleGenAI, Type } from '@google/genai';
-import { getAI, withRetry, calculateQueryCost, fetchLiveContext, withStreamTimeout } from './lib/gemini';
+import { getAI, withRetry, calculateQueryCost, fetchLiveContext, withStreamTimeout, generateImage, Type } from './lib/gemini';
+import { MODEL_IDS, migrateModelId } from './models';
 import { extractPartialField, parseAgentResponse, parseSynthesizerResponse } from './lib/streamExtractor';
 import { resilientJSONParse } from './utils/jsonParser';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
@@ -226,9 +226,10 @@ export default function App() {
   const lastMsg = messages[messages.length - 1];
   const showSynthesize = lastMsg && lastMsg.roleId !== 'user' && lastMsg.roleId !== 'synthesizer' && !isProcessing;
 
-  const getAgentGenerationConfig = (baseTemperature: number, useSearch: boolean = false) => {
+  // Current Gemini models ignore temperature/topP/topK (server.ts strips them), so
+  // LAB-mode rigor is carried by the persona prompts rather than a low temperature.
+  const getAgentGenerationConfig = (_baseTemperature: number, useSearch: boolean = false) => {
     return {
-      temperature: appMode === 'LAB' ? 0.1 : baseTemperature,
       ...(useSearch ? { tools: [{ googleSearch: {} }] } : {})
     };
   };
@@ -248,21 +249,14 @@ export default function App() {
         initialConvs = allSessions.map(session => {
            let c = { ...session.payload, retrospective: session.retrospective };
            
-           // Apply same migrations as before for flash previews
+           // Migrate retired model IDs to the current lineup (see src/models.ts)
            const migratedRoleSettings = { ...c.roleSettings };
-           if (migratedRoleSettings) {
+           if (c.roleSettings) {
              Object.keys(migratedRoleSettings).forEach(key => {
-               if (migratedRoleSettings[key].model === 'gemini-2.5-flash' || migratedRoleSettings[key].model === 'gemini-3.1-flash-lite-preview') {
-                 migratedRoleSettings[key].model = 'gemini-3-flash-preview';
-               }
+               migratedRoleSettings[key] = { ...migratedRoleSettings[key], model: migrateModelId(migratedRoleSettings[key]?.model) };
              });
            }
-           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => {
-             if (ca.model === 'gemini-2.5-flash' || ca.model === 'gemini-3.1-flash-lite-preview') {
-               return { ...ca, model: 'gemini-3-flash-preview' };
-             }
-             return ca;
-           });
+           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => ({ ...ca, model: migrateModelId(ca.model) }));
            return {
              ...c,
              roleSettings: migratedRoleSettings,
@@ -285,10 +279,10 @@ export default function App() {
     if (savedSettings) {
       try {
         const parsedSettings = JSON.parse(savedSettings);
-        // Migrate old gemini-2.5-flash or lite-preview to gemini-3-flash-preview
+        // Migrate retired model IDs to the current lineup (see src/models.ts)
         Object.keys(parsedSettings).forEach(key => {
-          if (parsedSettings[key].model === 'gemini-2.5-flash' || parsedSettings[key].model === 'gemini-3.1-flash-lite-preview') {
-            parsedSettings[key].model = 'gemini-3-flash-preview';
+          if (parsedSettings[key]?.model) {
+            parsedSettings[key].model = migrateModelId(parsedSettings[key].model);
           }
         });
         setSettings(parsedSettings);
@@ -1602,7 +1596,7 @@ const generateArtifactHTML = (conversation: any) => {
 
     try {
       const response = await withRetry(() => getAI().models.generateContent({
-        model: 'gemini-3.1-pro-preview',
+        model: MODEL_IDS.DEEP,
         contents: `The user wants to discuss: "${topic}". Suggest 2 highly specific, niche, or relevant thinkers/personas to analyze this topic. Provide their name, a system instruction for them to act as this persona (around 100 words), and a hex color code that represents their vibe.`,
         config: {
           responseMimeType: "application/json",
@@ -1630,7 +1624,7 @@ const generateArtifactHTML = (conversation: any) => {
           name: s.name,
           color: s.color,
           systemInstruction: s.systemInstruction,
-          model: 'gemini-3-flash-preview'
+          model: MODEL_IDS.BALANCED
         }));
         
         return {
@@ -1845,8 +1839,9 @@ Return ONLY a valid JSON object with the following structure:
       };
     }
 
-    // Use a high-context model for the master call
-    const modelName = 'gemini-3-flash-preview'; 
+    // Use the agents' model when they all share one, otherwise the balanced default
+    const selectedModels = new Set(agentsToRun.map(a => a.model).filter(Boolean));
+    const modelName = selectedModels.size === 1 ? (agentsToRun[0].model || MODEL_IDS.BALANCED) : MODEL_IDS.BALANCED;
     
     let success = false;
     let attempts = 0;
@@ -1969,7 +1964,7 @@ Return ONLY a valid JSON object with the following structure:
       const prompt = `You are ${attacker.name}. Target statement by ${targetAgentId}: '${targetMsg.text}'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).`;
       
       const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: attacker.model || 'gemini-3-flash-preview',
+        model: attacker.model || MODEL_IDS.BALANCED,
         contents: prompt,
         config: {
           systemInstruction: attacker.systemInstruction,
@@ -2087,7 +2082,7 @@ Return ONLY a valid JSON object with the following structure:
             return std ? std.name : id;
           }).join(', ');
           const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-            model: 'gemini-3-flash-preview',
+            model: MODEL_IDS.BALANCED,
             contents: buildUserContentsWithAttachments(`You are a Grounded Ledger Auditor for a debate between AI personas.
             The following analytical operatives generated this data: ${activeAgentNames}.
             
@@ -2154,7 +2149,7 @@ Return ONLY a valid JSON object with the following structure:
         const activeSynth = getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode);
         
         const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: activeSynth.model || 'gemini-3.1-pro-preview',
+          model: activeSynth.model || MODEL_IDS.DEEP,
           contents: buildUserContentsWithAttachments(prompt, relevantMessages),
           config: {
             systemInstruction: activeSynth.systemInstruction,
@@ -2343,7 +2338,7 @@ Return ONLY a valid JSON object with the following structure:
         }
 
         const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: agent.model || 'gemini-3-flash-preview',
+          model: agent.model || MODEL_IDS.BALANCED,
           contents: buildUserContentsWithAttachments(prompt, previousMessages, lastUserMsg.attachments),
           config,
         }));
@@ -2470,7 +2465,7 @@ Return ONLY a valid JSON object with the following structure:
       const activeSynth = getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode);
       
       const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: activeSynth.model || 'gemini-3.1-pro-preview',
+        model: activeSynth.model || MODEL_IDS.DEEP,
         contents: buildUserContentsWithAttachments(prompt, relevantMessages),
         config: {
           systemInstruction: activeSynth.systemInstruction,
@@ -2577,7 +2572,7 @@ Return ONLY a valid JSON object with the following structure:
           STATUS: VERIFIED`;
 
         const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-          model: 'gemini-3-flash-preview',
+          model: MODEL_IDS.BALANCED,
           contents: buildUserContentsWithAttachments(factCheckPrompt, relevantMessages),
           config: {
             tools: [{ googleSearch: {} }],
@@ -2690,7 +2685,7 @@ The user has just adjusted your ${parameterName} parameter to ${newValue} out of
 Rewrite your response. You MUST maintain your exact core argument, analytical framework, and final conclusion. However, you must drastically shift your rhetorical style, tone, and vocabulary to reflect this new parameter value. Stay completely in character. Do not acknowledge this adjustment to the user; just deliver the modified response.`;
 
       const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: agent.model || 'gemini-3-flash-preview',
+        model: agent.model || MODEL_IDS.BALANCED,
         contents: prompt,
         config: {
           systemInstruction: agent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
@@ -2779,7 +2774,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
 
     try {
       const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-        model: 'gemini-3-flash-preview',
+        model: MODEL_IDS.BALANCED,
         contents: `You are a Grounded Ledger Auditor for a debate between AI personas.
         Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.
 
@@ -2878,7 +2873,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
       const prompt = `You previously said: "${parentMsg.text}"\n\nThe user wants you to elaborate specifically on the concept of: "${keyword}". Provide a focused, deeper analysis of this specific point, maintaining your persona. Keep it concise, around 100 words.`;
       
       const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: activeAgent.model || 'gemini-3-flash-preview',
+        model: activeAgent.model || MODEL_IDS.BALANCED,
         contents: prompt,
         config: {
           systemInstruction: activeAgent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
@@ -3057,7 +3052,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
           return std ? std.name : id;
         }).join(', ');
         const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-          model: 'gemini-3-flash-preview',
+          model: MODEL_IDS.BALANCED,
           contents: buildUserContentsWithAttachments(`You are a Grounded Ledger Auditor for a debate between AI personas.
           The following analytical operatives generated this data: ${activeAgentNames}.
 
@@ -3131,7 +3126,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
         prompt = `You are moderating a curated panel. The specific goal of this session is: ${taskForcePurpose}. When you generate your final 3 provocative questions (suggested_next_questions), they MUST NOT be generic. They must be aggressively tailored to help the user achieve this specific goal using the friction you just observed between the agents.\n\n${prompt}`;
       }
 
-      const modelName = synthAgent.model || 'gemini-3.1-pro-preview';
+      const modelName = synthAgent.model || MODEL_IDS.DEEP;
       const payload = {
         contents: buildUserContentsWithAttachments(prompt, messages.slice(groupStart)),
         config: {
@@ -3287,7 +3282,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
       /*
       try {
         const architectResponse = await getAI().models.generateContent({
-          model: 'gemini-3-flash-preview',
+          model: MODEL_IDS.BALANCED,
           contents: [{ role: 'user', parts: [{ text: INFOGRAPHIC_ARCHITECT_PROMPT.replace('[SYNTHESIZER_TEXT]', fullText) }] }],
         });
 
@@ -3320,24 +3315,8 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
     if (!activeId) return;
     setIsGeneratingImage(true);
     try {
-      // Use gemini-3.1-flash-image-preview for image generation
-      const result = await getAI().models.generateContent({
-        model: 'gemini-3.1-flash-image-preview',
-        contents: { parts: [{ text: prompt }] },
-      });
-
-      // Extract image from response
-      let imageUrl = '';
-      if (result.candidates?.[0]?.content?.parts) {
-        for (const part of result.candidates[0].content.parts) {
-          if (part.inlineData) {
-            imageUrl = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
-            break;
-          }
-        }
-      } else {
-        console.warn("No parts found in candidate content");
-      }
+      // Server tries MODEL_IDS.IMAGE, then MODEL_IDS.IMAGE_FALLBACK
+      const imageUrl = await generateImage(prompt);
 
       if (imageUrl) {
         updateConv(activeId, c => ({
@@ -3438,7 +3417,7 @@ Review these arguments strictly through your analytical lens. Identify ONE funda
 Write a concise rebuttal directly addressing that specific agent by name. Defend your worldview against theirs. Do not summarize the arguments; attack the intellectual friction point directly and sharply. Keep it under 200 words.`;
 
         const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: agent.model || 'gemini-3-flash-preview',
+          model: agent.model || MODEL_IDS.BALANCED,
           contents: prompt,
           config: {
             systemInstruction: agent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
@@ -3600,7 +3579,7 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
       name: agent.name,
       color: ROLES.find(r => r.id === agent.roleId)?.color || '#FFFFFF',
       systemInstruction: expandedSystemPrompt,
-      model: 'gemini-3-flash-preview' // I recommend Flash for these structured JSON tasks
+      model: MODEL_IDS.BALANCED
     };
   });
 
@@ -3621,7 +3600,7 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
 
     try {
       const response = await getAI().models.generateContent({
-        model: 'gemini-3.1-pro-preview',
+        model: MODEL_IDS.DEEP,
         contents: `The user needs a panel of 3 highly distinct, specialized thinkers (real or archetypal) to debate this topic: '${goal}'. Return a JSON object representing a Task Force.`,
         config: {
           responseMimeType: "application/json",
@@ -3810,7 +3789,7 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
 
     try {
       const ai = getAI();
-      const model = activeSettings?.synthesizer?.model || settings?.synthesizer?.model || 'gemini-3.1-pro-preview';
+      const model = activeSettings?.synthesizer?.model || settings?.synthesizer?.model || MODEL_IDS.DEEP;
       
       const systemInstruction = `You are a ruthless Task Force of expert advisors reviewing a document. 
 Review the following document. Do not rewrite it entirely. Return a JSON array of 'provocations'. Each object must contain 'quote' (the exact substring from the document you are critiquing), 'agent' (your persona name), 'comment' (your ruthless critique), and 'suggestion' (a concise, direct, improved rewrite of the quote that resolves the critique). Provide 3 to 5 critiques.`;

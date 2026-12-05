@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { X, GitBranch, Sparkles, Loader2 } from 'lucide-react';
 import { getAI, withRetry } from '../lib/gemini';
 import { InfoTooltip } from './InfoTooltip';
+import { MODEL_IDS } from '../models';
 
 interface BranchModalProps {
   isOpen: boolean;
@@ -29,7 +30,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({ isOpen, onClose, onBra
       Output only the scenario description (1-2 sentences). Make it provocative, unexpected, and challenging.`;
 
       const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: 'gemini-3.1-pro-preview',
+        model: MODEL_IDS.DEEP,
         contents: prompt,
       }));
 

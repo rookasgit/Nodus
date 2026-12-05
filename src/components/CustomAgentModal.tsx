@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { X, Sparkles } from 'lucide-react';
 import { CustomAgent, MODELS } from '../agents';
 import { v4 as uuidv4 } from 'uuid';
-import { GoogleGenAI } from '@google/genai';
-
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+import { MODEL_IDS } from '../models';
+import { getAI } from '../lib/gemini';
 
 interface Props {
   isOpen: boolean;
@@ -27,8 +26,8 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
     if (!name.trim() || isGenerating) return;
     setIsGenerating(true);
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.1-pro-preview',
+      const response = await getAI().models.generateContent({
+        model: MODEL_IDS.DEEP,
         contents: `Write a highly detailed, comprehensive system prompt (at least 3-4 paragraphs) for an AI persona acting as: ${name}. 
         The prompt must deeply analyze their worldview, core philosophy, analytical frameworks, typical vocabulary, and tone. 
         Include specific instructions on how they should structure their arguments and what biases or perspectives they should apply. 
@@ -53,8 +52,8 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
     if (!finalInstruction) {
       setIsGenerating(true);
       try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-3.1-pro-preview',
+        const response = await getAI().models.generateContent({
+          model: MODEL_IDS.DEEP,
           contents: `Generate a system prompt for an AI persona acting as: ${name}.
           Use the following "Authentic Intellectual Architecture Template" to structure the prompt. Fill in the bracketed sections with deep research about ${name}.
 
