@@ -58,6 +58,8 @@ cp .env.example .env   # then set GEMINI_API_KEY
 npm run dev            # http://localhost:3000
 ```
 
+The key is read by `server.ts` only; all Gemini calls are proxied through `/api/gemini/*`. For production: `npm run build && npm start`.
+
 ## Claude Artifact Build
 
 The same app also builds as a claude.ai artifact that runs on the viewer's own Claude account: no server, no API key.
@@ -71,8 +73,6 @@ Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `use
 - **Models:** Fast, Balanced and Deep map to Claude Haiku 5.5, Claude Sonnet 5.5 and Claude Opus 5.5. If a viewer's plan can't use one, Claude answers on the matching tier instead, and the Synthesizer's telemetry shows which model actually answered.
 - **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Without it, News Mode shows "CONNECT EXA" and agents answer from model knowledge.
 - **Not in this build:** infographic image generation. Token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
-
-The key is read by `server.ts` only; all Gemini calls are proxied through `/api/gemini/*`. For production: `npm run build && npm start`.
 
 ---
 
