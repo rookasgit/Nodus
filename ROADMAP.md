@@ -1,7 +1,5 @@
 # Nodus — Roadmap
 
-> The current, phased implementation plan is in [PLAN.md](./PLAN.md): engine extraction, independent opening round, stance tracking, human pre-commitment, per-claim verification, sharing. The items below are the longer list it draws from.
-
 ---
 
 ## High Priority
