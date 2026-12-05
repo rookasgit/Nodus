@@ -6,7 +6,11 @@ The most valuable thing an AI tool can do is make your thinking harder, not easi
 
 ![Nodus empty state](screenshots/Screenshot%202026-04-24%20145803.png)
 
-You can test it directly here with your Google account: [https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0](https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0)
+### Try it (no API key needed)
+
+- **On Claude:** [Nodus artifact](https://claude.ai/artifact/VihAfgs7LQakMgvBMq8bki). Runs on your own Claude account. Add the free Exa connector for web search (see [Claude Artifact Build](#claude-artifact-build)).
+- **On Google AI Studio:** [Nodus app](https://ai.studio/apps/2a995ca8-f342-45df-80d5-5cd60d4959a0). Runs with your Google account.
+- **On your computer:** see [Run Locally](#run-locally) (needs a Gemini API key).
 
 ## Core Pillars
 

@@ -9,7 +9,8 @@
     "build:claude": "vite build --mode claude",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-claude",
+    "clean": "rm -rf dist dist-claude nodus-ai-studio.zip",
+    "pack:aistudio": "git archive --format=zip -o nodus-ai-studio.zip HEAD -- . ':!docs' ':!screenshots'",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
