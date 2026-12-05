@@ -4,10 +4,8 @@
 import { withRetry } from '../lib/gemini';
 import { resilientJSONParse } from '../utils/jsonParser';
 import { MODEL_IDS } from '../models';
-import { AIClient, EngineMessage, buildUserContentsWithAttachments, getAgentGenerationConfig } from './shared';
-import {
-  buildFactCheckPrompt, buildLedgerPrepassPrompt, buildLedgerPrepassPromptForRetry, buildSynthesisFactCheckPrompt,
-} from './prompts';
+import { AIClient, EngineMessage, NameOf, buildUserContentsWithAttachments, getAgentGenerationConfig } from './shared';
+import { buildFactCheckPrompt, buildLedgerPrepassPrompt, formatTranscript } from './prompts';
 
 export type FactCheckStatus = 'verifying' | 'verified' | 'warning' | 'error' | 'interpretation';
 
@@ -21,8 +19,6 @@ export interface Source {
 // ---------------------------------------------------------------------------
 
 export interface LedgerPrepassInput {
-  /** 'retry' keeps the retry path's prompt indentation (see prompts.ts). */
-  variant: 'synthesize' | 'retry';
   activeAgentNames: string[];
   context: string;
   /** Messages whose latest user turn supplies the attachments. */
@@ -36,10 +32,7 @@ export interface LedgerPrepassResult {
 }
 
 export const buildLedgerPrepassPayload = (input: LedgerPrepassInput) => {
-  const names = input.activeAgentNames.join(', ');
-  const prompt = input.variant === 'retry'
-    ? buildLedgerPrepassPromptForRetry(names, input.context)
-    : buildLedgerPrepassPrompt(names, input.context);
+  const prompt = buildLedgerPrepassPrompt(input.activeAgentNames.join(', '), input.context);
   return {
     model: MODEL_IDS.BALANCED,
     contents: buildUserContentsWithAttachments(prompt, input.attachmentMessages),
@@ -88,28 +81,30 @@ export const parseFactCheckStatus = (factCheckText: string): { status: FactCheck
   return { status, text: displayText };
 };
 
-export const buildFactCheckPayload = (textToCheck: string, context: string[]) => ({
-  model: MODEL_IDS.BALANCED,
-  contents: buildFactCheckPrompt(context, textToCheck),
-});
-
-/** Checks a text against the previous arguments (no search tool). */
-export async function checkFacts(textToCheck: string, context: string[], ai: AIClient) {
-  const factCheckResponse = await withRetry(() => ai.models.generateContent(buildFactCheckPayload(textToCheck, context)));
-  return parseFactCheckStatus(factCheckResponse.text?.trim() || '');
+export interface FactCheckInput {
+  /** The text under check (a synthesis whitepaper). */
+  textToCheck: string;
+  /** The arguments it summarizes. */
+  contextMessages: EngineMessage[];
+  nameOf: NameOf;
+  /** Messages whose latest user turn supplies the attachments. */
+  attachmentMessages: EngineMessage[];
 }
 
-export const buildSynthesisFactCheckPayload = (fullText: string, attachmentMessages: EngineMessage[]) => ({
+export const buildFactCheckPayload = (input: FactCheckInput) => ({
   model: MODEL_IDS.BALANCED,
-  contents: buildUserContentsWithAttachments(buildSynthesisFactCheckPrompt(fullText), attachmentMessages),
+  contents: buildUserContentsWithAttachments(
+    buildFactCheckPrompt(formatTranscript(input.contextMessages, input.nameOf, true), input.textToCheck),
+    input.attachmentMessages,
+  ),
   config: {
     tools: [{ googleSearch: {} }],
     ...getAgentGenerationConfig(0.2, true)
   }
 });
 
-/** Checks a regenerated synthesis, with search. */
-export async function checkSynthesisFacts(fullText: string, attachmentMessages: EngineMessage[], ai: AIClient) {
-  const factCheckResponse = await withRetry(() => ai.models.generateContent(buildSynthesisFactCheckPayload(fullText, attachmentMessages)));
+/** Separates factual errors from persona interpretations, with search. */
+export async function checkFacts(input: FactCheckInput, ai: AIClient) {
+  const factCheckResponse = await withRetry(() => ai.models.generateContent(buildFactCheckPayload(input)));
   return parseFactCheckStatus(factCheckResponse.text?.trim() || '');
 }

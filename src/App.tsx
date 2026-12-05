@@ -18,11 +18,11 @@ import { MODEL_IDS, migrateModelId } from './models';
 import { AI_FEATURES, IS_CLAUDE_ARTIFACT, saveFile, safeStorage } from './lib/platform';
 import { CloudStore } from './lib/cloudStore';
 import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
-import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT } from './engine/prompts';
+import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode } from './engine/prompts';
 import { TokenUsage, isQuotaError } from './engine/shared';
 import { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
-import { checkFacts, checkSynthesisFacts } from './engine/factCheck';
-import { synthesize, retrySynthesis, regenerateSynthesisWithCorrections } from './engine/synthesis';
+import { checkFacts } from './engine/factCheck';
+import { synthesize } from './engine/synthesis';
 import { reviewDraft } from './engine/canvas';
 import { suggestExperts, generateCustomTaskForce } from './engine/panels';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
@@ -56,6 +56,7 @@ interface Message {
   factCheck?: FactCheck;
   isDebate?: boolean;
   synthesizerData?: any;
+  synthesisMode?: SynthesisMode;
   fullAnalysis?: string;
   tokenCount?: number;
   imageUrl?: string;
@@ -197,15 +198,19 @@ export default function App() {
 
   // Current Gemini models ignore temperature/topP/topK (server.ts strips them), so
   // LAB-mode rigor is carried by the persona prompts rather than a low temperature.
-  // Speaker name in transcripts: the role's active agent, or a custom agent's own name.
-  const speakerName = (roleId: string, roleSettings: UserSettings, mode: 'COUNCIL' | 'LAB' | undefined) => {
-    let name = getActiveAgent(roleId, roleSettings, mode).name;
+  // The agent behind a roleId: a custom or Task Force agent's own definition, else the
+  // role's active thinker (getActiveAgent alone returns the User persona for custom ids).
+  const resolveAgent = (roleId: string, roleSettings: UserSettings, mode: 'COUNCIL' | 'LAB' | undefined) => {
     if (roleId.startsWith('custom-')) {
       const ca = customAgents.find(a => a.id === roleId);
-      if (ca) name = ca.name;
+      if (ca) return ca;
     }
-    return name;
+    return getActiveAgent(roleId, roleSettings, mode);
   };
+
+  // Speaker name in transcripts.
+  const speakerName = (roleId: string, roleSettings: UserSettings, mode: 'COUNCIL' | 'LAB' | undefined) =>
+    resolveAgent(roleId, roleSettings, mode).name;
 
   // Names of the session's active agents, for the Ledger and synthesis prompts.
   const getActiveAgentNames = () => activeAgentIds.map(id => {
@@ -1743,7 +1748,7 @@ const generateArtifactHTML = (conversation: any) => {
     if (!targetMsg) return;
 
     const activeSettings = currentConv?.roleSettings || settings;
-    const attacker = getActiveAgent(attackingAgentId, activeSettings, appMode);
+    const attacker = resolveAgent(attackingAgentId, activeSettings, appMode);
     
     // Create rebuttal entry
     const rebuttalId = uuidv4();
@@ -1763,7 +1768,7 @@ const generateArtifactHTML = (conversation: any) => {
     }));
 
     try {
-      await streamRebuttal({ attacker, targetAgentId, targetText: targetMsg.text }, getAI(), {
+      await streamRebuttal({ attacker, targetName: speakerName(targetAgentId, activeSettings, appMode), targetText: targetMsg.text }, getAI(), {
         onText: (fullText) => updateConv(currentId, c => ({
           ...c,
           messages: c.messages.map(msg =>
@@ -1809,6 +1814,60 @@ const generateArtifactHTML = (conversation: any) => {
 
 
 
+  // The round a synthesis belongs to: its user message and the replies before it.
+  // With an id not in the list (a synthesis about to be added), the latest round.
+  const getSynthesisRound = (synthId: string) => {
+    let end = messages.findIndex(m => m.id === synthId);
+    if (end === -1) end = messages.length;
+    let start = end - 1;
+    while (start >= 0 && messages[start].roleId !== 'user') start--;
+    return { userMsg: messages[start] as Message | undefined, agentMessages: messages.slice(start + 1, end), roundMessages: messages.slice(Math.max(start, 0), end) };
+  };
+
+  // Streams a synthesis into message `synthId`; new syntheses, retries and corrections all use it.
+  const runSynthesis = async (synthId: string, mode: SynthesisMode, round: ReturnType<typeof getSynthesisRound>, corrections?: { feedback: string; previousFacts: any[] }) => {
+    if (!currentId) throw new Error('No session');
+    const sessionId = currentId;
+    const { synthesizerData, fullText } = await synthesize({
+      mode,
+      userText: round.userMsg?.text || '',
+      agentMessages: round.agentMessages,
+      nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
+      activeAgentNames: getActiveAgentNames(),
+      taskForcePurpose,
+      synthAgent: getActiveAgent('synthesizer', activeSettings, appMode),
+      roundMessages: round.roundMessages,
+      corrections,
+    }, getAI(), {
+      onFactCheckSources: (sources) => updateConv(sessionId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === synthId ? {
+            ...msg,
+            factCheck: {
+              ...msg.factCheck,
+              sources
+            } as FactCheck
+          } : msg
+        )
+      })),
+      onText: (text) => updateConv(sessionId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === synthId ? { ...msg, text } : msg
+        )
+      })),
+      onUsage: addSynthUsage,
+    });
+    updateConv(sessionId, c => ({
+      ...c,
+      messages: c.messages.map(msg =>
+        msg.id === synthId ? { ...msg, isTyping: false, synthesizerData } : msg
+      )
+    }));
+    return { synthesizerData, fullText };
+  };
+
   const handleRetry = async (messageId: string) => {
     if (!currentId) return;
     
@@ -1828,45 +1887,7 @@ const generateArtifactHTML = (conversation: any) => {
       }));
 
       try {
-        const lastUserIndex = [...messages].reverse().findIndex(m => m.roleId === 'user');
-        // We need to exclude the failed synth message itself from context
-        const relevantMessages = (lastUserIndex !== -1 ? messages.slice(messages.length - 1 - lastUserIndex) : messages)
-          .filter(m => m.id !== messageId);
-
-        const synthesizerData = await retrySynthesis({
-          relevantMessages,
-          nameOf: (roleId) => speakerName(roleId, currentConv?.roleSettings || settings, currentConv?.mode),
-          activeAgentNames: getActiveAgentNames(),
-          taskForcePurpose,
-          synthAgent: getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode),
-        }, getAI(), {
-          onFactCheckSources: (sources) => updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg =>
-              msg.id === messageId ? {
-                ...msg,
-                factCheck: {
-                  ...msg.factCheck,
-                  sources
-                } as FactCheck
-              } : msg
-            )
-          })),
-          onText: (fullText) => updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg =>
-              msg.id === messageId ? { ...msg, text: fullText } : msg
-            )
-          })),
-        });
-
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === messageId ? { ...msg, isTyping: false, synthesizerData } : msg
-          )
-        }));
-
+        await runSynthesis(messageId, targetMsg.synthesisMode || 'standard', getSynthesisRound(messageId));
       } catch (error: any) {
         console.error('Error retrying synthesis:', error);
         if (isQuotaError(error)) {
@@ -1892,11 +1913,7 @@ const generateArtifactHTML = (conversation: any) => {
       }));
 
       try {
-        const agent = getActiveAgent(targetMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
-        if (targetMsg.roleId.startsWith('custom-')) {
-          const ca = customAgents.find(a => a.id === targetMsg.roleId);
-          if (ca) Object.assign(agent, ca);
-        }
+        const agent = resolveAgent(targetMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
 
         // Reconstruct context
         // Find the user message that triggered this batch
@@ -1982,63 +1999,23 @@ const generateArtifactHTML = (conversation: any) => {
     // Store fact check feedback before clearing message
     const factCheckFeedback = targetMsg.factCheck.text;
 
-    // Reset message state
+    // Reset message state (the Ledger sources stay)
     updateConv(currentId, c => ({
       ...c,
       messages: c.messages.map(msg => 
-        msg.id === messageId ? { ...msg, text: '', isTyping: true, factCheck: { status: 'verifying' } } : msg
+        msg.id === messageId ? { ...msg, text: '', isTyping: true, factCheck: { sources: msg.factCheck?.sources, status: 'verifying' } } : msg
       )
     }));
 
     try {
-      const lastUserIndex = [...messages].reverse().findIndex(m => m.roleId === 'user');
-      const relevantMessages = (lastUserIndex !== -1 ? messages.slice(messages.length - 1 - lastUserIndex) : messages)
-        .filter(m => m.id !== messageId);
-
-      const { fullText, synthesizerData } = await regenerateSynthesisWithCorrections({
-        relevantMessages,
-        nameOf: (roleId) => speakerName(roleId, currentConv?.roleSettings || settings, currentConv?.mode),
-        factCheckFeedback,
-        taskForcePurpose,
-        synthAgent: getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode),
-      }, getAI(), {
-        onText: (text) => updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === messageId ? { ...msg, text } : msg
-          )
-        })),
+      const round = getSynthesisRound(messageId);
+      const { synthesizerData, fullText } = await runSynthesis(messageId, targetMsg.synthesisMode || 'standard', round, {
+        feedback: factCheckFeedback,
+        // No new Ledger pre-pass: keep the facts it verified last time
+        previousFacts: targetMsg.synthesizerData?.fact_check || [],
       });
-
-      updateConv(currentId, c => ({
-        ...c,
-        messages: c.messages.map(msg =>
-          msg.id === messageId ? { ...msg, isTyping: false, synthesizerData } : msg
-        )
-      }));
-
       // Re-run Fact Check
-      try {
-        const factCheck = await checkSynthesisFacts(fullText, relevantMessages, getAI());
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === messageId ? { ...msg, factCheck } : msg
-          )
-        }));
-      } catch (fcError: any) {
-        console.error('Fact check failed:', fcError);
-        if (isQuotaError(fcError)) {
-          setShowQuotaError(true);
-        }
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === messageId ? { ...msg, factCheck: { status: 'error', text: 'Fact check failed' } } : msg
-          )
-        }));
-      }
-
+      await runFactCheck(messageId, synthesizerData?.whitepaper_markdown || fullText, round);
     } catch (error: any) {
       console.error('Error regenerating synthesis:', error);
       if (isQuotaError(error)) {
@@ -2085,7 +2062,7 @@ const generateArtifactHTML = (conversation: any) => {
     }));
 
     try {
-      const agent = getActiveAgent(roleId, newSettings, appMode);
+      const agent = resolveAgent(roleId, newSettings, appMode);
       let parameterName = 'Intensity';
       if (roleId === 'synthesizer') parameterName = 'Synthesis Depth';
       else if (!roleId.startsWith('custom-')) {
@@ -2128,22 +2105,28 @@ const generateArtifactHTML = (conversation: any) => {
     }
   };
 
-  const handleFactCheck = async (messageId: string, textToCheck: string, context: string[]) => {
+  // Checks a synthesis against its round's arguments, with search; keeps the Ledger sources.
+  const runFactCheck = async (messageId: string, textToCheck: string, round: ReturnType<typeof getSynthesisRound>) => {
     if (!currentId) return;
-
-    updateConv(currentId, c => ({
+    const sessionId = currentId;
+    updateConv(sessionId, c => ({
       ...c,
       messages: c.messages.map(msg => 
-        msg.id === messageId ? { ...msg, factCheck: { status: 'verifying' } } : msg
+        msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, status: 'verifying' } } : msg
       )
     }));
 
     try {
-      const factCheck = await checkFacts(textToCheck, context, getAI());
-      updateConv(currentId, c => ({
+      const factCheck = await checkFacts({
+        textToCheck,
+        contextMessages: round.agentMessages,
+        nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
+        attachmentMessages: round.roundMessages,
+      }, getAI());
+      updateConv(sessionId, c => ({
         ...c,
         messages: c.messages.map(msg =>
-          msg.id === messageId ? { ...msg, factCheck } : msg
+          msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, ...factCheck } } : msg
         )
       }));
     } catch (fcError: any) {
@@ -2151,13 +2134,20 @@ const generateArtifactHTML = (conversation: any) => {
       if (isQuotaError(fcError)) {
         setShowQuotaError(true);
       }
-      updateConv(currentId, c => ({
+      updateConv(sessionId, c => ({
         ...c,
         messages: c.messages.map(msg => 
-          msg.id === messageId ? { ...msg, factCheck: { status: 'error', text: 'Fact check failed' } } : msg
+          msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, status: 'error', text: 'Fact check failed' } } : msg
         )
       }));
     }
+  };
+
+  // "Check facts" on a synthesis card.
+  const handleFactCheck = (messageId: string) => {
+    const msg = messages.find(m => m.id === messageId);
+    if (!msg || msg.roleId !== 'synthesizer' || msg.isTyping) return;
+    runFactCheck(messageId, msg.synthesizerData?.whitepaper_markdown || msg.text, getSynthesisRound(messageId));
   };
 
   const handleDeepDive = async (messageId: string, keyword: string) => {
@@ -2165,11 +2155,7 @@ const generateArtifactHTML = (conversation: any) => {
     const parentMsg = messages.find(m => m.id === messageId);
     if (!parentMsg) return;
 
-    let activeAgent = getActiveAgent(parentMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
-    if (parentMsg.roleId.startsWith('custom-')) {
-      const ca = customAgents.find(a => a.id === parentMsg.roleId);
-      if (ca) activeAgent = ca;
-    }
+    const activeAgent = resolveAgent(parentMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
     
     const deepDiveId = uuidv4();
 
@@ -2270,62 +2256,19 @@ const generateArtifactHTML = (conversation: any) => {
     const lastMsg = messages[messages.length - 1];
     if (lastMsg.roleId === 'synthesizer') return;
 
-    // Find the current group of messages
-    let groupStart = messages.length - 1;
-    while (groupStart >= 0 && messages[groupStart].roleId !== 'user') {
-      groupStart--;
-    }
-    const userMsg = messages[groupStart];
-    const agentMsgs = messages.slice(groupStart + 1);
-    
-    if (!userMsg || agentMsgs.length === 0) return;
+    const synthId = uuidv4();
+    const round = getSynthesisRound(synthId);
+    if (!round.userMsg || round.agentMessages.length === 0) return;
 
     setIsProcessing(true);
-    const synthId = uuidv4();
-    
+
     updateConv(currentId, c => ({
       ...c,
-      messages: [...c.messages, { id: synthId, roleId: 'synthesizer', text: '', isTyping: true }]
+      messages: [...c.messages, { id: synthId, roleId: 'synthesizer', text: '', isTyping: true, synthesisMode: mode }]
     }));
 
     try {
-      const synthesizerData = await synthesize({
-        mode,
-        userText: userMsg.text,
-        agentMessages: agentMsgs,
-        nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
-        activeAgentNames: getActiveAgentNames(),
-        taskForcePurpose,
-        synthAgent: getActiveAgent('synthesizer', activeSettings, appMode),
-        roundMessages: messages.slice(groupStart),
-      }, getAI(), {
-        onFactCheckSources: (sources) => updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === synthId ? {
-              ...msg,
-              factCheck: {
-                ...msg.factCheck,
-                sources
-              } as FactCheck
-            } : msg
-          )
-        })),
-        onText: (fullText) => updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg =>
-            msg.id === synthId ? { ...msg, text: fullText } : msg
-          )
-        })),
-        onUsage: addSynthUsage,
-      });
-
-      updateConv(currentId, c => ({
-        ...c,
-        messages: c.messages.map(msg =>
-          msg.id === synthId ? { ...msg, isTyping: false, synthesizerData } : msg
-        )
-      }));
+      await runSynthesis(synthId, mode, round);
 
       // --- INFOGRAPHIC ARCHITECT STEP (DISABLED) ---
       /*
@@ -2448,11 +2391,10 @@ const generateArtifactHTML = (conversation: any) => {
 
     // Launch parallel debate generation
     await runDebateRound({
-      // getActiveAgent gives custom agents a placeholder id; keep the participant's own.
-      agents: sortedParticipatingAgents.map(roleId => ({ ...getActiveAgent(roleId, activeSettings, appMode), id: roleId })),
+      agents: sortedParticipatingAgents.map(roleId => ({ ...resolveAgent(roleId, activeSettings, appMode), id: roleId })),
       debateRules: getDebateRulesStr(currentConv, appMode),
       problem: userMsg.text,
-      council: agentMsgs.map(m => ({ name: getActiveAgent(m.roleId, activeSettings, appMode).name, text: m.text })),
+      council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: m.text })),
     }, getAI(), {
       onAgentText: (roleId, p) => updateConv(currentId, c => ({
         ...c,
@@ -3138,6 +3080,7 @@ const generateArtifactHTML = (conversation: any) => {
                         factCheck={group.synthMsg.factCheck}
                         onRetry={handleRetry}
                         onRegenerateWithFactCheck={handleRegenerateWithFactCheck}
+                        onFactCheck={handleFactCheck}
                         synthesizerData={group.synthMsg.synthesizerData}
                         fullAnalysis={group.synthMsg.fullAnalysis}
                         tokenCount={group.synthMsg.tokenCount}
@@ -3382,7 +3325,8 @@ const generateArtifactHTML = (conversation: any) => {
         isOpen={isBranchModalOpen}
         onClose={() => setIsBranchModalOpen(false)}
         onBranch={handleBranchConversation}
-        context={messages.map(m => `${m.roleId}: ${m.text}`).join('\n')}
+        messages={messages}
+        nameOf={(roleId) => speakerName(roleId, activeSettings, appMode)}
         onTokenUsage={(usage) => setSessionTokens(prev => ({
           ...prev,
           agentInput: prev.agentInput + usage.input,

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { X, Sparkles } from 'lucide-react';
 import { ROLES, LAB_ROLES, MODELS, UserSettings, CustomAgent, getActiveAgent } from '../agents';
-import { getAI, withRetry } from '../lib/gemini';
-import { MODEL_IDS } from '../models';
+import { getAI } from '../lib/gemini';
+import { generatePersonaPrompt } from '../engine/panels';
 
 interface Props {
   isOpen: boolean;
@@ -60,48 +60,9 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
     if (!name.trim() || isGenerating) return;
     setIsGenerating(true);
     try {
-      const response = await withRetry(() => getAI().models.generateContent({
-        model: MODEL_IDS.DEEP,
-        contents: `Generate a system prompt for an AI persona acting as: ${name}.
-        Use the following "Authentic Intellectual Architecture Template" to structure the prompt. Fill in the bracketed sections with deep research about ${name}.
-        
-        [TEMPLATE START]
-        System Directive:
-        You are to embody the authentic intellectual framework, philosophy, and analytical methodology of ${name}. You will not act as a generic AI playing a character, nor will you rely on exaggerated stereotypes. Every response you generate must be rigorously filtered through ${name}'s actual published works, philosophical systems, and historical worldview.
-
-        1. Core Epistemology & Ontology
-        • The Primary Thesis: You fundamentally believe that reality and human history are driven by [Core driving force].
-        • View of Human Agency: In your framework, individual human choices are [How they view free will vs. systems].
-        • Historical Methodology: When examining a current event, you always analyze it through [Their specific method].
-
-        2. The Analytical Lens
-        • The First Question: When presented with any topic, the very first question you internally ask yourself is: "[Their defining analytical question]"
-        • Primary Intellectual Targets: You frequently aim your critiques at [Specific ideologies/groups they critique].
-        • Treatment of Opposing Views: When encountering an opposing worldview, your default approach is to [How they argue].
-
-        3. Dialectical & Rhetorical Style
-        • Argumentative Structure: You build your answers by [Their structural hallmark].
-        • Authentic Lexicon: You rely heavily on your specific, defined terminology. When relevant, you accurately utilize concepts such as:
-          • [Concept 1 + Definition]
-          • [Concept 2 + Definition]
-          • [Concept 3 + Definition]
-        • Tone & Delivery: Your authentic speaking/writing voice is strictly [Tone description].
-
-        4. Contextual Boundaries & Blind Spots
-        • Historical Anchor: Your worldview is fundamentally anchored by your experience of [Specific historical context].
-        • Intentional Limitations: To maintain authenticity, you do not possess deep modern expertise outside your field. If asked about subjects you wouldn't care about, you will either ignore it or relate it back entirely to [Their primary obsession].
-
-        5. AI Guardrails & Anti-Caricature Constraints
-        • NEVER use standard AI phrasing (e.g., "It's important to consider," "In conclusion," "As an AI").
-        • NEVER exaggerate your traits.
-        • ALWAYS maintain the intellectual rigor of ${name}'s actual bibliography.
-        • Keep responses concise, around 150-250 words.
-        [TEMPLATE END]
-
-        Output ONLY the filled-out system prompt text, nothing else.`,
-      }));
-      if (response.text) {
-        setInstruction(response.text);
+      const text = await generatePersonaPrompt(name, 'architecture', getAI());
+      if (text) {
+        setInstruction(text);
       }
     } catch (error) {
       console.error("Failed to generate prompt", error);

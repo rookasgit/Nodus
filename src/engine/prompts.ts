@@ -1,9 +1,8 @@
 // Prompt and schema builders for the debate engine.
 //
 // Every prompt the app sends is built here; App.tsx holds none. The text was moved
-// verbatim from App.tsx (Phase 0, no behaviour change), including whitespace, so
-// some near-duplicates remain (two Ledger pre-pass variants, three synthesis
-// schemas). tests/engine.test.mts snapshots the payloads these produce.
+// verbatim from App.tsx and the Branch, Add Thinker and Edit Persona windows.
+// tests/engine.test.mts snapshots the payloads these produce.
 
 import { Type } from '../lib/gemini';
 import type { TaskForceAgent } from '../taskForces';
@@ -156,7 +155,7 @@ export const buildBlackSwanInjection = (scenarioText: string) => `SCENARIO PIVOT
 // ---------------------------------------------------------------------------
 
 /** The Gavel: one agent attacks another's statement. */
-export const buildRebuttalPrompt = (attackerName: string, targetAgentId: string, targetText: string) => `You are ${attackerName}. Target statement by ${targetAgentId}: '${targetText}'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).`;
+export const buildRebuttalPrompt = (attackerName: string, targetName: string, targetText: string) => `You are ${attackerName}. Target statement by ${targetName}: '${targetText}'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).`;
 
 /** Retry of one agent's card. */
 export const buildAgentRetryPrompt = (debateRules: string, topic: string, currentContext: string) => `${debateRules}Topic: ${topic}\n\nPrevious thoughts from the council:\n${currentContext}\n\nNow, provide your perspective on the topic, maintaining your persona and reacting to the previous thoughts if relevant.`;
@@ -193,21 +192,7 @@ Write a concise rebuttal directly addressing that specific agent by name. Defend
 // Fact checks
 // ---------------------------------------------------------------------------
 
-/** Grounded Ledger pre-pass before a synthesis retry. */
-export const buildLedgerPrepassPromptForRetry = (activeAgentNames: string, context: string) => `You are a Grounded Ledger Auditor for a debate between AI personas.
-            The following analytical operatives generated this data: ${activeAgentNames}.
-            
-            Context (Previous Arguments):
-            ${context}
-
-            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.
-
-            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a \`\`\`json markdown block. Do not concatenate words together. Ensure proper spacing between words.
-
-            Use this schema:
-            [\n  {\n    "agent": "Name",\n    "claim": "The data point...",\n    "verdict": "VERIFIED" | "DEBUNKED" | "NEEDS CONTEXT",\n    "context": "Actual real-world data from search"\n  }\n]`;
-
-/** Grounded Ledger pre-pass before a new synthesis. Same text as the retry variant, indented differently. */
+/** Grounded Ledger pre-pass: extracts and verifies claims before synthesis. */
 export const buildLedgerPrepassPrompt = (activeAgentNames: string, context: string) => `You are a Grounded Ledger Auditor for a debate between AI personas.
           The following analytical operatives generated this data: ${activeAgentNames}.
 
@@ -221,35 +206,12 @@ export const buildLedgerPrepassPrompt = (activeAgentNames: string, context: stri
           Use this schema:
           [\n  {\n    "agent": "Name",\n    "claim": "The data point...",\n    "verdict": "VERIFIED" | "DEBUNKED" | "NEEDS CONTEXT",\n    "context": "Actual real-world data from search"\n  }\n]`;
 
-/** STATUS-style check of a synthesis, after regenerating it with corrections. */
-export const buildSynthesisFactCheckPrompt = (fullText: string) => `You are a Grounded Ledger Auditor for a debate between AI personas (e.g., Baudrillard, Zizek, etc.).
-          Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.
-
-          Text to check:
-          "${fullText}"
-
-          Analyze the text.
-          1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact. (e.g. "World War II ended in 1950").
-          2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not "objective fact". (e.g. "Reality is a simulation").
-
-          Output Format:
-          If there are **Objective Factual Errors**, return exactly:
-          STATUS: ERROR
-          [List of specific factual corrections]
-
-          If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:
-          STATUS: INTERPRETATION
-          [List of claims that are theoretical interpretations, not objective facts]
-
-          If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:
-          STATUS: VERIFIED`;
-
 /** STATUS-style check of a text against the previous arguments. */
-export const buildFactCheckPrompt = (context: string[], textToCheck: string) => `You are a Grounded Ledger Auditor for a debate between AI personas.
+export const buildFactCheckPrompt = (context: string, textToCheck: string) => `You are a Grounded Ledger Auditor for a debate between AI personas.
         Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.
 
         Context (Previous Arguments):
-        ${context.join('\n\n')}
+        ${context}
 
         Text to Check (Synthesis/Conclusion):
         "${textToCheck}"
@@ -290,9 +252,8 @@ export const getStrategyInstruction = (mode: SynthesisMode) => {
 
 export const buildSynthesisPrompt = (userText: string, activeAgentNames: string, context: string, factCheckerResults: any[], strategyInstruction: string) => `User Query: "${userText}"\n\nCouncil Responses from these analytical operatives: ${activeAgentNames}\n${context}\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: ${JSON.stringify(factCheckerResults)}\n\n${strategyInstruction}\n\nYou must also generate a 'radar_data' array for a 5-axis chart: ["Pragmatism", "Ethics", "Innovation", "Feasibility", "Risk"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
 
-export const buildSynthesisRetryPrompt = (activeAgentNames: string, context: string, factCheckerResults: any[]) => `Synthesize the following discussion generated by these analytical operatives: ${activeAgentNames}\n\n${context}\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: ${JSON.stringify(factCheckerResults)}\n\nSynthesize these perspectives into a higher-order conclusion. You must also generate a 'radar_data' array for a 5-axis chart: ["Pragmatism", "Ethics", "Innovation", "Feasibility", "Risk"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
-
-export const buildSynthesisCorrectionPrompt = (context: string, factCheckFeedback: string) => `Synthesize the following discussion:\n\n${context}\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n${factCheckFeedback}\n\nEnsure the new synthesis is factually accurate and addresses these points. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
+/** Appended to the synthesis prompt when regenerating it with fact-check corrections. */
+export const buildSynthesisCorrections = (factCheckFeedback: string) => `\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n${factCheckFeedback}\n\nEnsure the new synthesis is factually accurate and addresses these points.`;
 
 /** Wraps a synthesis prompt when the session has a Task Force goal. */
 export const withTaskForcePurpose = (prompt: string, taskForcePurpose: string | undefined) =>
@@ -357,119 +318,6 @@ export const synthesisResponseSchema = () => ({
     whitepaper_markdown: { type: Type.STRING }
   },
   required: ["heatmap_summary", "heatmap_data", "radar_data", "alignment_quotes", "suggested_next_questions", "whitepaper_markdown"]
-});
-
-export const synthesisRetryResponseSchema = () => ({
-  type: Type.OBJECT,
-  properties: {
-    radar_data: {
-      type: Type.ARRAY,
-      description: "5 fixed axes: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk']. For each axis, provide a score (1-10) for every agent.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          axis: { type: Type.STRING, enum: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk'] },
-          agent_scores: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                 agent: { type: Type.STRING },
-                 score: { type: Type.NUMBER }
-              },
-              required: ["agent", "score"]
-            }
-          }
-        },
-        required: ["axis", "agent_scores"]
-      }
-    },
-    heatmap_summary: { type: Type.STRING, description: "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap." },
-  heatmap_data: {
-      type: Type.ARRAY,
-      description: "A flat array of objects representing the alignment score between every pair of agents.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          agent1: { type: Type.STRING },
-          agent2: { type: Type.STRING },
-          score: { type: Type.NUMBER, description: "Alignment score between -1.0 (friction) and 1.0 (consensus)" }
-        },
-        required: ["agent1", "agent2", "score"]
-      }
-    },
-    alignment_quotes: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          agents: { type: Type.ARRAY, items: { type: Type.STRING } },
-          type: { type: Type.STRING, enum: ["friction", "consensus"] },
-          quote: { type: Type.STRING }
-        },
-        required: ["agents", "type", "quote"]
-      }
-    },
-    suggested_next_questions: {
-      type: Type.ARRAY,
-      description: "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-      items: { type: Type.STRING }
-    },
-    whitepaper_markdown: { type: Type.STRING }
-  },
-  required: ["radar_data", "heatmap_summary", "heatmap_data", "alignment_quotes", "suggested_next_questions", "whitepaper_markdown"]
-});
-
-export const synthesisCorrectionResponseSchema = () => ({
-  type: Type.OBJECT,
-  properties: {
-    heatmap_summary: { type: Type.STRING, description: "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap." },
-    heatmap_data: {
-      type: Type.ARRAY,
-      description: "A flat array of objects representing the alignment score between every pair of agents.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          agent1: { type: Type.STRING },
-          agent2: { type: Type.STRING },
-          score: { type: Type.NUMBER, description: "Alignment score between -1.0 (friction) and 1.0 (consensus)" }
-        },
-        required: ["agent1", "agent2", "score"]
-      }
-    },
-    alignment_quotes: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          agents: { type: Type.ARRAY, items: { type: Type.STRING } },
-          type: { type: Type.STRING, enum: ["friction", "consensus"] },
-          quote: { type: Type.STRING }
-        },
-        required: ["agents", "type", "quote"]
-      }
-    },
-    fact_check: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          agent: { type: Type.STRING },
-          claim: { type: Type.STRING },
-          verdict: { type: Type.STRING, enum: ["VERIFIED", "DEBUNKED", "NEEDS CONTEXT"] },
-          context: { type: Type.STRING }
-        },
-        required: ["agent", "claim", "verdict", "context"]
-      }
-    },
-    suggested_next_questions: {
-      type: Type.ARRAY,
-      description: "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-      items: { type: Type.STRING }
-    },
-    whitepaper_markdown: { type: Type.STRING }
-  },
-  required: ["heatmap_summary", "heatmap_data", "alignment_quotes", "fact_check", "suggested_next_questions", "whitepaper_markdown"]
 });
 
 /** Infographic prompt architect. Its call is disabled (see handleSynthesize). */
@@ -594,3 +442,67 @@ export const canvasReviewResponseSchema = () => ({
 
 /** Chat input text for sending a Canvas selection to the Task Force. */
 export const buildCanvasDraftReview = (selectedCanvasText: string) => `USER DRAFT FOR REVIEW: \n\n'${selectedCanvasText}'\n\nTask Force: Do not rewrite this for me. Attack its assumptions, identify logical fallacies, and provide harsh, productive resistance.`;
+
+// ---------------------------------------------------------------------------
+// Black Swan and persona generators (Branch, Add Thinker and Edit Persona windows)
+// ---------------------------------------------------------------------------
+
+/** Suggests a Black Swan scenario from the conversation so far. */
+export const buildBlackSwanScenarioPrompt = (context: string) => `Based on the following conversation context, suggest a single, high-impact "Black Swan" event or "What If" scenario that would completely disrupt the current consensus or strategy.
+      
+      Context:
+      ${context.substring(0, 5000)}...
+      
+      Output only the scenario description (1-2 sentences). Make it provocative, unexpected, and challenging.`;
+
+/** Fills the "Authentic Intellectual Architecture Template" for a named thinker. */
+export const buildPersonaArchitecturePrompt = (name: string) => `Generate a system prompt for an AI persona acting as: ${name}.
+        Use the following "Authentic Intellectual Architecture Template" to structure the prompt. Fill in the bracketed sections with deep research about ${name}.
+        
+        [TEMPLATE START]
+        System Directive:
+        You are to embody the authentic intellectual framework, philosophy, and analytical methodology of ${name}. You will not act as a generic AI playing a character, nor will you rely on exaggerated stereotypes. Every response you generate must be rigorously filtered through ${name}'s actual published works, philosophical systems, and historical worldview.
+
+        1. Core Epistemology & Ontology
+        • The Primary Thesis: You fundamentally believe that reality and human history are driven by [Core driving force].
+        • View of Human Agency: In your framework, individual human choices are [How they view free will vs. systems].
+        • Historical Methodology: When examining a current event, you always analyze it through [Their specific method].
+
+        2. The Analytical Lens
+        • The First Question: When presented with any topic, the very first question you internally ask yourself is: "[Their defining analytical question]"
+        • Primary Intellectual Targets: You frequently aim your critiques at [Specific ideologies/groups they critique].
+        • Treatment of Opposing Views: When encountering an opposing worldview, your default approach is to [How they argue].
+
+        3. Dialectical & Rhetorical Style
+        • Argumentative Structure: You build your answers by [Their structural hallmark].
+        • Authentic Lexicon: You rely heavily on your specific, defined terminology. When relevant, you accurately utilize concepts such as:
+          • [Concept 1 + Definition]
+          • [Concept 2 + Definition]
+          • [Concept 3 + Definition]
+        • Tone & Delivery: Your authentic speaking/writing voice is strictly [Tone description].
+
+        4. Contextual Boundaries & Blind Spots
+        • Historical Anchor: Your worldview is fundamentally anchored by your experience of [Specific historical context].
+        • Intentional Limitations: To maintain authenticity, you do not possess deep modern expertise outside your field. If asked about subjects you wouldn't care about, you will either ignore it or relate it back entirely to [Their primary obsession].
+
+        5. AI Guardrails & Anti-Caricature Constraints
+        • NEVER use standard AI phrasing (e.g., "It's important to consider," "In conclusion," "As an AI").
+        • NEVER exaggerate your traits.
+        • ALWAYS maintain the intellectual rigor of ${name}'s actual bibliography.
+        • Keep responses concise, around 150-250 words.
+        [TEMPLATE END]
+
+        Output ONLY the filled-out system prompt text, nothing else.`;
+
+/** Free-form persona prompt ("Deep Research" in the Add Thinker window). */
+export const buildDetailedPersonaPrompt = (name: string) => `Write a highly detailed, comprehensive system prompt (at least 3-4 paragraphs) for an AI persona acting as: ${name}. 
+        The prompt must deeply analyze their worldview, core philosophy, analytical frameworks, typical vocabulary, and tone. 
+        Include specific instructions on how they should structure their arguments and what biases or perspectives they should apply. 
+        End the prompt by instructing the AI to keep responses concise, around 150-250 words.
+        Output ONLY the system prompt text, nothing else.`;
+
+/** Used when no persona prompt could be generated. */
+export const buildFallbackPersonaPrompt = (name: string) => `You are ${name}. Provide your perspective on the topic. Keep it concise, around 150-250 words.`;
+
+/** Appended to a custom thinker's instruction when it is added. */
+export const CUSTOM_AGENT_JSON_DIRECTIVE = `\n\nCRITICAL INSTRUCTION: You must respond ONLY with a raw, valid JSON object. Do not include any pleasantries, markdown formatting, or conversational text outside the JSON. Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.`;

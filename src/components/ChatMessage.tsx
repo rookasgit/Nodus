@@ -102,6 +102,7 @@ interface ChatMessageProps {
   factCheck?: FactCheck;
   onRetry?: (messageId: string) => void;
   onRegenerateWithFactCheck?: (messageId: string) => void;
+  onFactCheck?: (messageId: string) => void;
   onParameterChange?: (messageId: string, newValue: number) => void;
   synthesizerData?: any; // Using any to be flexible with the 4-part structure
   fullAnalysis?: string;
@@ -188,7 +189,7 @@ const extractLinks = (text: string) => {
   return links;
 };
 
-export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, onRetry, onRegenerateWithFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
+export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, onRetry, onRegenerateWithFactCheck, onFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
   let agent = getActiveAgent(roleId, settings);
   let parameterConfig: { name: string, min: number, max: number, default: number } | null = null;
 
@@ -502,6 +503,19 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
             >
               <RefreshCw size={12} />
               <span>Retry Generation</span>
+            </button>
+          </div>
+        )}
+
+        {/* On-demand fact check (separates factual errors from persona interpretations) */}
+        {roleId === 'synthesizer' && !isTyping && !isError && onFactCheck && (!factCheck?.status || factCheck.status === 'error') && (
+          <div className="mt-4 pt-3 border-t border-zinc-800/50">
+            <button
+              onClick={() => onFactCheck(id)}
+              className="flex items-center gap-2 text-zinc-400 hover:text-[#F4F4F0] text-xs font-mono uppercase tracking-widest transition-colors border border-zinc-800 px-2 py-1 rounded hover:bg-zinc-900"
+            >
+              <CheckCircle size={12} />
+              <span>Check Facts</span>
             </button>
           </div>
         )}

@@ -7,10 +7,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } = await import('../src/engine/debate.ts');
-const { runLedgerPrepass, checkFacts, checkSynthesisFacts, parseFactCheckStatus } = await import('../src/engine/factCheck.ts');
-const { synthesize, retrySynthesis, regenerateSynthesisWithCorrections } = await import('../src/engine/synthesis.ts');
+const { runLedgerPrepass, checkFacts, parseFactCheckStatus } = await import('../src/engine/factCheck.ts');
+const { synthesize } = await import('../src/engine/synthesis.ts');
 const { reviewDraft } = await import('../src/engine/canvas.ts');
-const { suggestExperts, generateCustomTaskForce } = await import('../src/engine/panels.ts');
+const { suggestExperts, generateCustomTaskForce, generatePersonaPrompt, fallbackPersonaPrompt, withCustomAgentJsonDirective, suggestBlackSwan } = await import('../src/engine/panels.ts');
 const P = await import('../src/engine/prompts.ts');
 const { MODEL_IDS } = await import('../src/models.ts');
 
@@ -150,8 +150,9 @@ const snapshot: Record<string, any> = {};
 {
   const { ai, calls } = fakeAI(() => 'That is a fallacy.');
   const seen: string[] = [];
-  const text = await streamRebuttal({ attacker: agentB, targetAgentId: 'societal', targetText: 'Short A' }, ai, { onText: t => seen.push(t) });
+  const text = await streamRebuttal({ attacker: agentB, targetName: 'Adam Curtis', targetText: 'Short A' }, ai, { onText: t => seen.push(t) });
   snapshot['rebuttal'] = calls[0].payload;
+  check('rebuttal: target named, not its id', calls[0].payload.contents.includes('Target statement by Adam Curtis:'));
   check('rebuttal: plain text, attacker persona, no schema', text === 'That is a fallacy.' && calls[0].payload.config.systemInstruction === 'SYS-B' && !calls[0].payload.config.responseSchema);
   check('rebuttal: streams progressively', seen.length >= 2 && seen[seen.length - 1] === text);
 }
@@ -187,27 +188,22 @@ const snapshot: Record<string, any> = {};
 
 {
   const { ai, calls } = fakeAI(() => ledger);
-  const r = await runLedgerPrepass({ variant: 'synthesize', activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], context: 'Adam Curtis: Short A', attachmentMessages: round }, ai);
+  const r = await runLedgerPrepass({ activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], context: 'Adam Curtis: Short A', attachmentMessages: round }, ai);
   snapshot['ledger.synthesize'] = calls[0].payload;
   check('ledger: search tool, JSON-array prompt', calls[0].payload.config.tools?.[0]?.googleSearch && promptOf(calls[0].payload).includes('JSON array') && promptOf(calls[0].payload).includes('Adam Curtis, Demis Hassabis'));
   check('ledger: Empiricist claims dropped, sources need a URL', r.results.length === 1 && r.sources.length === 1 && r.sources[0].url === 'https://a.test');
-  const retry = fakeAI(() => ledger);
-  await runLedgerPrepass({ variant: 'retry', activeAgentNames: ['A'], context: 'c', attachmentMessages: [] }, retry.ai);
-  snapshot['ledger.retry'] = retry.calls[0].payload;
 }
 {
   check('STATUS: VERIFIED → verified, no text', JSON.stringify(parseFactCheckStatus('STATUS: VERIFIED')) === JSON.stringify({ status: 'verified' }));
   check('STATUS: INTERPRETATION → interpretation', parseFactCheckStatus('STATUS: INTERPRETATION\n- a view').status === 'interpretation' && parseFactCheckStatus('STATUS: INTERPRETATION\n- a view').text === '- a view');
   check('STATUS: ERROR → warning with corrections', parseFactCheckStatus('STATUS: ERROR\n- 1945').text === '- 1945' && parseFactCheckStatus('STATUS: ERROR\n- 1945').status === 'warning');
   check('no STATUS → warning with raw text', parseFactCheckStatus('hmm').status === 'warning' && parseFactCheckStatus('hmm').text === 'hmm');
-  const a = fakeAI(() => '  STATUS: VERIFIED  ');
-  const r = await checkFacts('The war ended in 1945.', ['ctx1', 'ctx2'], a.ai);
-  snapshot['factCheck.text'] = a.calls[0].payload;
-  check('fact check: no config, context joined', !a.calls[0].payload.config && a.calls[0].payload.contents.includes('ctx1\n\nctx2') && r.status === 'verified');
-  const b = fakeAI(() => 'STATUS: ERROR\nwrong year');
-  const r2 = await checkSynthesisFacts('{"whitepaper_markdown":"x"}', round, b.ai);
-  snapshot['factCheck.synthesis'] = b.calls[0].payload;
-  check('synthesis fact check: search tool + attachments', b.calls[0].payload.config.tools?.[0]?.googleSearch && b.calls[0].payload.contents[0].parts[0].inlineData && r2.text === 'wrong year');
+  const a = fakeAI(() => '  STATUS: ERROR\nwrong year  ');
+  const r = await checkFacts({ textToCheck: '## The war ended in 1950.', contextMessages: round.slice(1), nameOf, attachmentMessages: round }, a.ai);
+  const p = a.calls[0].payload;
+  snapshot['factCheck'] = p;
+  check('fact check: search tool, attachments, round as context', p.config.tools?.[0]?.googleSearch && p.contents[0].parts[0].inlineData && promptOf(p).includes('Adam Curtis: Full A\n\nDemis Hassabis: Short B') && promptOf(p).includes('"## The war ended in 1950."'));
+  check('fact check: corrections returned', r.status === 'warning' && r.text === 'wrong year');
 }
 
 // --- synthesis ----------------------------------------------------------------------
@@ -215,7 +211,7 @@ const snapshot: Record<string, any> = {};
 {
   const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? grounded(synthJSON) : ledger);
   const srcs: any[] = []; const usage: any[] = []; const texts: string[] = [];
-  const data = await synthesize({ mode: 'conflict', userText: 'Ban cars?', agentMessages: round.slice(1), nameOf, activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], taskForcePurpose: 'Pick a policy', synthAgent, roundMessages: round }, ai, { onFactCheckSources: s => srcs.push(...s), onText: t => texts.push(t), onUsage: u => usage.push(u) });
+  const { synthesizerData: data, fullText } = await synthesize({ mode: 'conflict', userText: 'Ban cars?', agentMessages: round.slice(1), nameOf, activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], taskForcePurpose: 'Pick a policy', synthAgent, roundMessages: round }, ai, { onFactCheckSources: s => srcs.push(...s), onText: t => texts.push(t), onUsage: u => usage.push(u) });
   const [pre, syn] = calls.map(c => c.payload);
   snapshot['synthesize.prepass'] = pre; snapshot['synthesize.stream'] = syn;
   check('synthesis: Ledger pre-pass, then the synthesis stream', calls.map(c => c.fn).join() === 'generate,stream');
@@ -224,26 +220,23 @@ const snapshot: Record<string, any> = {};
   check('synthesis: purpose, strategy, verified facts, short texts', sp.startsWith('You are moderating a curated panel. The specific goal of this session is: Pick a policy.') && sp.includes('STRATEGY: AMPLIFY CONFLICT') && sp.includes('"claim":"C1"') && sp.includes('Adam Curtis: Short A') && !sp.includes('Full A'));
   check('synthesis: sources passed on after the pre-pass', srcs.length === 1 && srcs[0].url === 'https://a.test');
   check('synthesis: radar reshaped, facts and deduped sources attached', data.radar_data[0]['Adam Curtis'] === 7 && data.fact_check.length === 1 && data.grounding_sources.length === 1);
-  check('synthesis: streamed text and usage', texts.length >= 2 && usage[0]?.input === 10);
+  check('synthesis: streamed text and usage', texts.length >= 2 && usage[0]?.input === 10 && fullText === synthJSON);
 }
 {
   const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? synthJSON : new Error('search down'));
-  const data = await quiet(() => synthesize({ mode: 'standard', userText: 'q', agentMessages: round.slice(1), nameOf, activeAgentNames: ['A'], synthAgent, roundMessages: round }, ai));
+  const { synthesizerData: data } = await quiet(() => synthesize({ mode: 'standard', userText: 'q', agentMessages: round.slice(1), nameOf, activeAgentNames: ['A'], synthAgent, roundMessages: round }, ai));
   check('synthesis: failed pre-pass still synthesizes, with no facts', calls.length === 2 && data.fact_check.length === 0 && promptOf(calls[1].payload).includes('verified facts: []'));
 }
 {
-  const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? synthJSON : ledger);
-  const data = await retrySynthesis({ relevantMessages: round, nameOf, activeAgentNames: ['Adam Curtis'], synthAgent }, ai);
-  snapshot['retrySynthesis.prepass'] = calls[0].payload; snapshot['retrySynthesis.stream'] = calls[1].payload;
-  const syn = calls[1].payload;
-  check('retry synthesis: schema, no search tool, full analyses', !syn.config.tools && syn.config.responseSchema.required[0] === 'radar_data' && promptOf(syn).includes('Adam Curtis: Full A') && promptOf(syn).includes('User: Should cities ban cars?'));
-  check('retry synthesis: radar reshaped, facts attached, no grounding sources', data.radar_data[0]['Demis Hassabis'] === 3 && data.fact_check.length === 1 && !('grounding_sources' in data));
-}
-{
   const { ai, calls } = fakeAI(() => synthJSON);
-  const r = await regenerateSynthesisWithCorrections({ relevantMessages: round, nameOf, factCheckFeedback: '1950 is wrong', synthAgent }, ai);
-  snapshot['regenerateSynthesis'] = calls[0].payload;
-  check('correction: feedback in prompt, fact_check in schema', promptOf(calls[0].payload).includes('1950 is wrong') && calls[0].payload.config.responseSchema.required.includes('fact_check') && r.fullText === synthJSON);
+  const previousFacts = [{ agent: 'Adam Curtis', claim: 'C1', verdict: 'VERIFIED', context: 'X' }];
+  const { synthesizerData: data } = await synthesize({ mode: 'executive', userText: 'Ban cars?', agentMessages: round.slice(1), nameOf, activeAgentNames: ['Adam Curtis'], synthAgent, roundMessages: round, corrections: { feedback: '1950 is wrong', previousFacts } }, ai);
+  const p = calls[0].payload; const sp: string = p.contents[0].parts.at(-1).text;
+  snapshot['synthesize.corrections'] = p;
+  check('corrections: no new Ledger pre-pass', calls.length === 1 && calls[0].fn === 'stream');
+  check('corrections: same schema and search as a new synthesis', p.config.tools?.[0]?.googleSearch && p.config.responseSchema.required.includes('radar_data'));
+  check('corrections: feedback appended, mode and previous facts kept', sp.endsWith('addresses these points.') && sp.includes('1950 is wrong') && sp.includes('STRATEGY: EXECUTIVE BRIEF') && sp.includes('"claim":"C1"'));
+  check('corrections: previous facts carried into the result', data.fact_check === previousFacts && data.radar_data[0]['Adam Curtis'] === 7);
 }
 
 // --- canvas and panels ------------------------------------------------------------------
@@ -267,6 +260,22 @@ const snapshot: Record<string, any> = {};
   check('custom task force: goal in prompt, parsed', t.calls[0].payload.contents.includes("'housing'") && tf.name === 'TF');
   let threw = false; try { await generateCustomTaskForce('x', fakeAI(() => '').ai); } catch (e: any) { threw = e.message === 'No response from AI'; }
   check('custom task force: empty reply throws', threw);
+}
+
+{
+  const a = fakeAI(() => 'GENERATED PERSONA');
+  const t = await generatePersonaPrompt('Ada Lovelace', 'architecture', a.ai);
+  snapshot['personaPrompt.architecture'] = a.calls[0].payload;
+  check('persona prompt (template): Deep model, name filled in', t === 'GENERATED PERSONA' && a.calls[0].payload.model === MODEL_IDS.DEEP && a.calls[0].payload.contents.includes('analytical methodology of Ada Lovelace') && !a.calls[0].payload.config);
+  const b = fakeAI(() => '');
+  check('persona prompt (detailed): empty reply → empty string', (await generatePersonaPrompt('Ada Lovelace', 'detailed', b.ai)) === '' && b.calls[0].payload.contents.startsWith('Write a highly detailed'));
+  snapshot['personaPrompt.detailed'] = b.calls[0].payload;
+  check('custom thinker: fallback persona and JSON directive', fallbackPersonaPrompt('Ada').startsWith('You are Ada.') && withCustomAgentJsonDirective('X').startsWith('X\n\nCRITICAL INSTRUCTION') && withCustomAgentJsonDirective('X').endsWith('"provocation": "..."}.'));
+  const c = fakeAI(() => 'Oil hits $500 overnight.');
+  const seen: string[] = []; const usage: any[] = [];
+  const scenario = await suggestBlackSwan(round, nameOf, c.ai, { onText: x => seen.push(x), onUsage: u => usage.push(u) });
+  snapshot['blackSwanScenario'] = c.calls[0].payload;
+  check('Black Swan scenario: streamed, usage once, names in context', scenario === 'Oil hits $500 overnight.' && seen.length >= 2 && usage.length === 1 && c.calls[0].payload.contents.includes('Adam Curtis: Short A') && !c.calls[0].payload.contents.includes('societal:'));
 }
 
 // --- prompt helpers ---------------------------------------------------------------------

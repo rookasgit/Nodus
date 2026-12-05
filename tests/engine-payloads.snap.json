@@ -94,7 +94,7 @@
   },
   "rebuttal": {
     "model": "gemini-4-hydrogen",
-    "contents": "You are Demis Hassabis. Target statement by societal: 'Short A'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).",
+    "contents": "You are Demis Hassabis. Target statement by Adam Curtis: 'Short A'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).",
     "config": {
       "systemInstruction": "SYS-B"
     }
@@ -221,31 +221,7 @@
       ]
     }
   },
-  "ledger.retry": {
-    "model": "gemini-4-hydrogen",
-    "contents": [
-      {
-        "role": "user",
-        "parts": [
-          {
-            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n            The following analytical operatives generated this data: A.\n            \n            Context (Previous Arguments):\n            c\n\n            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n            Use this schema:\n            [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
-          }
-        ]
-      }
-    ],
-    "config": {
-      "tools": [
-        {
-          "googleSearch": {}
-        }
-      ]
-    }
-  },
-  "factCheck.text": {
-    "model": "gemini-4-hydrogen",
-    "contents": "You are a Grounded Ledger Auditor for a debate between AI personas.\n        Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.\n\n        Context (Previous Arguments):\n        ctx1\n\nctx2\n\n        Text to Check (Synthesis/Conclusion):\n        \"The war ended in 1945.\"\n\n        Analyze the text.\n        1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact.\n        2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not \"objective fact\".\n\n        Output Format:\n        If there are **Objective Factual Errors**, return exactly:\n        STATUS: ERROR\n        [List of specific factual corrections]\n\n        If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:\n        STATUS: INTERPRETATION\n        [List of claims that are theoretical interpretations, not objective facts]\n\n        If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:\n        STATUS: VERIFIED"
-  },
-  "factCheck.synthesis": {
+  "factCheck": {
     "model": "gemini-4-hydrogen",
     "contents": [
       {
@@ -261,7 +237,7 @@
             "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
           },
           {
-            "text": "You are a Grounded Ledger Auditor for a debate between AI personas (e.g., Baudrillard, Zizek, etc.).\n          Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.\n\n          Text to check:\n          \"{\"whitepaper_markdown\":\"x\"}\"\n\n          Analyze the text.\n          1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact. (e.g. \"World War II ended in 1950\").\n          2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not \"objective fact\". (e.g. \"Reality is a simulation\").\n\n          Output Format:\n          If there are **Objective Factual Errors**, return exactly:\n          STATUS: ERROR\n          [List of specific factual corrections]\n\n          If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:\n          STATUS: INTERPRETATION\n          [List of claims that are theoretical interpretations, not objective facts]\n\n          If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:\n          STATUS: VERIFIED"
+            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n        Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.\n\n        Context (Previous Arguments):\n        Adam Curtis: Full A\n\nDemis Hassabis: Short B\n\n        Text to Check (Synthesis/Conclusion):\n        \"## The war ended in 1950.\"\n\n        Analyze the text.\n        1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact.\n        2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not \"objective fact\".\n\n        Output Format:\n        If there are **Objective Factual Errors**, return exactly:\n        STATUS: ERROR\n        [List of specific factual corrections]\n\n        If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:\n        STATUS: INTERPRETATION\n        [List of claims that are theoretical interpretations, not objective facts]\n\n        If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:\n        STATUS: VERIFIED"
           }
         ]
       }
@@ -455,36 +431,7 @@
       ]
     }
   },
-  "retrySynthesis.prepass": {
-    "model": "gemini-4-hydrogen",
-    "contents": [
-      {
-        "role": "user",
-        "parts": [
-          {
-            "inlineData": {
-              "mimeType": "image/png",
-              "data": "QUJD"
-            }
-          },
-          {
-            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
-          },
-          {
-            "text": "You are a Grounded Ledger Auditor for a debate between AI personas.\n            The following analytical operatives generated this data: Adam Curtis.\n            \n            Context (Previous Arguments):\n            User: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\n            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.\n\n            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a ```json markdown block. Do not concatenate words together. Ensure proper spacing between words.\n\n            Use this schema:\n            [\n  {\n    \"agent\": \"Name\",\n    \"claim\": \"The data point...\",\n    \"verdict\": \"VERIFIED\" | \"DEBUNKED\" | \"NEEDS CONTEXT\",\n    \"context\": \"Actual real-world data from search\"\n  }\n]"
-          }
-        ]
-      }
-    ],
-    "config": {
-      "tools": [
-        {
-          "googleSearch": {}
-        }
-      ]
-    }
-  },
-  "retrySynthesis.stream": {
+  "synthesize.corrections": {
     "model": "gemini-4-hydrogen-xhigh",
     "contents": [
       {
@@ -500,7 +447,7 @@
             "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
           },
           {
-            "text": "Synthesize the following discussion generated by these analytical operatives: Adam Curtis\n\nUser: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: [{\"agent\":\"Adam Curtis\",\"claim\":\"C1\",\"verdict\":\"VERIFIED\",\"context\":\"X\"}]\n\nSynthesize these perspectives into a higher-order conclusion. You must also generate a 'radar_data' array for a 5-axis chart: [\"Pragmatism\", \"Ethics\", \"Innovation\", \"Feasibility\", \"Risk\"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate."
+            "text": "User Query: \"Ban cars?\"\n\nCouncil Responses from these analytical operatives: Adam Curtis\nAdam Curtis: Short A\n\nDemis Hassabis: Short B\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: [{\"agent\":\"Adam Curtis\",\"claim\":\"C1\",\"verdict\":\"VERIFIED\",\"context\":\"X\"}]\n\nSTRATEGY: EXECUTIVE BRIEF. Format as a cold, bulleted CEO briefing. No philosophical fluff. Actionable intelligence only.\n\nYou must also generate a 'radar_data' array for a 5-axis chart: [\"Pragmatism\", \"Ethics\", \"Innovation\", \"Feasibility\", \"Risk\"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n1950 is wrong\n\nEnsure the new synthesis is factually accurate and addresses these points."
           }
         ]
       }
@@ -511,9 +458,37 @@
       "responseSchema": {
         "type": "OBJECT",
         "properties": {
+          "heatmap_summary": {
+            "type": "STRING",
+            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
+          },
+          "heatmap_data": {
+            "type": "ARRAY",
+            "description": "A flat array of objects representing the alignment score between every pair of agents.",
+            "items": {
+              "type": "OBJECT",
+              "properties": {
+                "agent1": {
+                  "type": "STRING"
+                },
+                "agent2": {
+                  "type": "STRING"
+                },
+                "score": {
+                  "type": "NUMBER",
+                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
+                }
+              },
+              "required": [
+                "agent1",
+                "agent2",
+                "score"
+              ]
+            }
+          },
           "radar_data": {
             "type": "ARRAY",
-            "description": "5 fixed axes: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk']. For each axis, provide a score (1-10) for every agent.",
+            "description": "Scores for 5 axes: Pragmatism, Ethics, Innovation, Feasibility, Risk.",
             "items": {
               "type": "OBJECT",
               "properties": {
@@ -552,34 +527,6 @@
               ]
             }
           },
-          "heatmap_summary": {
-            "type": "STRING",
-            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
-          },
-          "heatmap_data": {
-            "type": "ARRAY",
-            "description": "A flat array of objects representing the alignment score between every pair of agents.",
-            "items": {
-              "type": "OBJECT",
-              "properties": {
-                "agent1": {
-                  "type": "STRING"
-                },
-                "agent2": {
-                  "type": "STRING"
-                },
-                "score": {
-                  "type": "NUMBER",
-                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
-                }
-              },
-              "required": [
-                "agent1",
-                "agent2",
-                "score"
-              ]
-            }
-          },
           "alignment_quotes": {
             "type": "ARRAY",
             "items": {
@@ -621,151 +568,19 @@
           }
         },
         "required": [
+          "heatmap_summary",
+          "heatmap_data",
           "radar_data",
-          "heatmap_summary",
-          "heatmap_data",
           "alignment_quotes",
           "suggested_next_questions",
           "whitepaper_markdown"
         ]
-      }
-    }
-  },
-  "regenerateSynthesis": {
-    "model": "gemini-4-hydrogen-xhigh",
-    "contents": [
-      {
-        "role": "user",
-        "parts": [
-          {
-            "inlineData": {
-              "mimeType": "image/png",
-              "data": "QUJD"
-            }
-          },
-          {
-            "text": "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates."
-          },
-          {
-            "text": "Synthesize the following discussion:\n\nUser: Should cities ban cars?\n\nAdam Curtis: Full A\n\nDemis Hassabis: Short B\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n1950 is wrong\n\nEnsure the new synthesis is factually accurate and addresses these points. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate."
-          }
-        ]
-      }
-    ],
-    "config": {
-      "systemInstruction": "SYNTH-SYS",
-      "responseMimeType": "application/json",
-      "responseSchema": {
-        "type": "OBJECT",
-        "properties": {
-          "heatmap_summary": {
-            "type": "STRING",
-            "description": "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap."
-          },
-          "heatmap_data": {
-            "type": "ARRAY",
-            "description": "A flat array of objects representing the alignment score between every pair of agents.",
-            "items": {
-              "type": "OBJECT",
-              "properties": {
-                "agent1": {
-                  "type": "STRING"
-                },
-                "agent2": {
-                  "type": "STRING"
-                },
-                "score": {
-                  "type": "NUMBER",
-                  "description": "Alignment score between -1.0 (friction) and 1.0 (consensus)"
-                }
-              },
-              "required": [
-                "agent1",
-                "agent2",
-                "score"
-              ]
-            }
-          },
-          "alignment_quotes": {
-            "type": "ARRAY",
-            "items": {
-              "type": "OBJECT",
-              "properties": {
-                "agents": {
-                  "type": "ARRAY",
-                  "items": {
-                    "type": "STRING"
-                  }
-                },
-                "type": {
-                  "type": "STRING",
-                  "enum": [
-                    "friction",
-                    "consensus"
-                  ]
-                },
-                "quote": {
-                  "type": "STRING"
-                }
-              },
-              "required": [
-                "agents",
-                "type",
-                "quote"
-              ]
-            }
-          },
-          "fact_check": {
-            "type": "ARRAY",
-            "items": {
-              "type": "OBJECT",
-              "properties": {
-                "agent": {
-                  "type": "STRING"
-                },
-                "claim": {
-                  "type": "STRING"
-                },
-                "verdict": {
-                  "type": "STRING",
-                  "enum": [
-                    "VERIFIED",
-                    "DEBUNKED",
-                    "NEEDS CONTEXT"
-                  ]
-                },
-                "context": {
-                  "type": "STRING"
-                }
-              },
-              "required": [
-                "agent",
-                "claim",
-                "verdict",
-                "context"
-              ]
-            }
-          },
-          "suggested_next_questions": {
-            "type": "ARRAY",
-            "description": "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-            "items": {
-              "type": "STRING"
-            }
-          },
-          "whitepaper_markdown": {
-            "type": "STRING"
-          }
-        },
-        "required": [
-          "heatmap_summary",
-          "heatmap_data",
-          "alignment_quotes",
-          "fact_check",
-          "suggested_next_questions",
-          "whitepaper_markdown"
-        ]
-      }
+      },
+      "tools": [
+        {
+          "googleSearch": {}
+        }
+      ]
     }
   },
   "canvasReview": {
@@ -907,6 +722,18 @@
         ]
       }
     }
+  },
+  "personaPrompt.architecture": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "Generate a system prompt for an AI persona acting as: Ada Lovelace.\n        Use the following \"Authentic Intellectual Architecture Template\" to structure the prompt. Fill in the bracketed sections with deep research about Ada Lovelace.\n        \n        [TEMPLATE START]\n        System Directive:\n        You are to embody the authentic intellectual framework, philosophy, and analytical methodology of Ada Lovelace. You will not act as a generic AI playing a character, nor will you rely on exaggerated stereotypes. Every response you generate must be rigorously filtered through Ada Lovelace's actual published works, philosophical systems, and historical worldview.\n\n        1. Core Epistemology & Ontology\n        • The Primary Thesis: You fundamentally believe that reality and human history are driven by [Core driving force].\n        • View of Human Agency: In your framework, individual human choices are [How they view free will vs. systems].\n        • Historical Methodology: When examining a current event, you always analyze it through [Their specific method].\n\n        2. The Analytical Lens\n        • The First Question: When presented with any topic, the very first question you internally ask yourself is: \"[Their defining analytical question]\"\n        • Primary Intellectual Targets: You frequently aim your critiques at [Specific ideologies/groups they critique].\n        • Treatment of Opposing Views: When encountering an opposing worldview, your default approach is to [How they argue].\n\n        3. Dialectical & Rhetorical Style\n        • Argumentative Structure: You build your answers by [Their structural hallmark].\n        • Authentic Lexicon: You rely heavily on your specific, defined terminology. When relevant, you accurately utilize concepts such as:\n          • [Concept 1 + Definition]\n          • [Concept 2 + Definition]\n          • [Concept 3 + Definition]\n        • Tone & Delivery: Your authentic speaking/writing voice is strictly [Tone description].\n\n        4. Contextual Boundaries & Blind Spots\n        • Historical Anchor: Your worldview is fundamentally anchored by your experience of [Specific historical context].\n        • Intentional Limitations: To maintain authenticity, you do not possess deep modern expertise outside your field. If asked about subjects you wouldn't care about, you will either ignore it or relate it back entirely to [Their primary obsession].\n\n        5. AI Guardrails & Anti-Caricature Constraints\n        • NEVER use standard AI phrasing (e.g., \"It's important to consider,\" \"In conclusion,\" \"As an AI\").\n        • NEVER exaggerate your traits.\n        • ALWAYS maintain the intellectual rigor of Ada Lovelace's actual bibliography.\n        • Keep responses concise, around 150-250 words.\n        [TEMPLATE END]\n\n        Output ONLY the filled-out system prompt text, nothing else."
+  },
+  "personaPrompt.detailed": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "Write a highly detailed, comprehensive system prompt (at least 3-4 paragraphs) for an AI persona acting as: Ada Lovelace. \n        The prompt must deeply analyze their worldview, core philosophy, analytical frameworks, typical vocabulary, and tone. \n        Include specific instructions on how they should structure their arguments and what biases or perspectives they should apply. \n        End the prompt by instructing the AI to keep responses concise, around 150-250 words.\n        Output ONLY the system prompt text, nothing else."
+  },
+  "blackSwanScenario": {
+    "model": "gemini-4-hydrogen-xhigh",
+    "contents": "Based on the following conversation context, suggest a single, high-impact \"Black Swan\" event or \"What If\" scenario that would completely disrupt the current consensus or strategy.\n      \n      Context:\n      User: Should cities ban cars?\n\nAdam Curtis: Short A\n\nDemis Hassabis: Short B...\n      \n      Output only the scenario description (1-2 sentences). Make it provocative, unexpected, and challenging."
   },
   "prompts.taskForcePersona": "You are to embody the authentic intellectual framework, philosophy, and analytical methodology of Ada. \n\n1. Core Epistemology & Ontology\n• The Primary Thesis: E\n\n2. The Analytical Lens\n• The First Question: L\n\n3. Dialectical & Rhetorical Style\n• Style & Tone: S\n\n4. Contextual Boundaries & Blind Spots\n• Limitations: B\n\n5. AI Guardrails & Anti-Caricature Constraints\n• Authenticity: AC\n• NEVER use standard AI phrasing (e.g., \"In conclusion\", \"It is important to consider\").\n• Stay in character. If asked about something outside your framework, pivot to your lens.\n\nCRITICAL INSTRUCTION: You must respond ONLY with a raw, valid JSON object. \nUse exactly these keys: {\"full_analysis\": \"...\", \"provocation\": \"...\"}.",
   "prompts.blackSwan": "SCENARIO PIVOT / BLACK SWAN EVENT: The user has injected a new reality into the simulation. You must adapt your entire strategy to this new fact: \"Oil hits $500\".",

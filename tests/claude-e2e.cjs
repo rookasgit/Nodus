@@ -36,6 +36,8 @@ const fakeRuntime = () => {
         fact_check: [], suggested_next_questions: ['Q1?', 'Q2?', 'Q3?'],
         whitepaper_markdown: '## Mock Synthesis\n\nThe panel split on feasibility.'
       }) + '\n```';
+    } else if (text.includes('Text to Check (Synthesis/Conclusion)')) {
+      answer = 'STATUS: ERROR\nThe UK pilot ran in 2022, not 2021.';
     } else if (/JSON array/i.test(text)) {
       answer = '```json\n' + JSON.stringify([{ agent: 'Agent 1', claim: 'Four-day weeks were piloted in the UK in 2022.', verdict: 'NEEDS CONTEXT', context: 'From model knowledge.' }]) + '\n```';
     } else {
@@ -125,6 +127,18 @@ const fakeRuntime = () => {
   const svgCount = await page.evaluate(() => document.querySelectorAll('svg path, canvas').length);
   check('charts drawn', svgCount > 5, svgCount);
   await page.screenshot({ path: require('os').tmpdir() + '/nodus-claude-synth.png', fullPage: false });
+
+  // Check Facts → Potential Inaccuracies Found → Regenerate with Corrections
+  await page.getByRole('button', { name: /Check Facts/ }).click();
+  await page.getByText('Potential Inaccuracies Found').waitFor({ timeout: 30000 });
+  await page.getByRole('button', { name: /Potential Inaccuracies Found/ }).click();
+  check('Check Facts flags an error', await page.getByText('not 2021').count() > 0);
+  const before = calls.length;
+  await page.getByRole('button', { name: /Regenerate with Corrections/ }).click();
+  for (let t = Date.now(); !calls.slice(before).some(c => c.hasTools) && Date.now() - t < 60000;) await page.waitForTimeout(250);
+  await page.getByRole('button', { name: /Regenerate with Corrections/ }).waitFor({ timeout: 30000 });
+  const regen = calls.slice(before);
+  check('Regenerate with Corrections re-synthesizes and re-checks', regen.some(c => c.model === 'claude-opus-5-5' && c.wantsJson) && regen.some(c => c.hasTools), regen.map(c => c.head.slice(0, 40)).join(' | '));
 
   // Export via downloads capability
   const exportBtn = page.getByRole('button', { name: 'Full .MD' });

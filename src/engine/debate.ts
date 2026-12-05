@@ -253,13 +253,13 @@ export async function deepDive(
 
 export interface RebuttalInput {
   attacker: EngineAgent;
-  targetAgentId: string;
+  targetName: string;
   targetText: string;
 }
 
 export const buildRebuttalPayload = (input: RebuttalInput) => ({
   model: input.attacker.model || MODEL_IDS.BALANCED,
-  contents: buildRebuttalPrompt(input.attacker.name, input.targetAgentId, input.targetText),
+  contents: buildRebuttalPrompt(input.attacker.name, input.targetName, input.targetText),
   config: {
     systemInstruction: input.attacker.systemInstruction,
     ...getAgentGenerationConfig(0.7)
