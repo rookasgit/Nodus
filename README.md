@@ -58,6 +58,16 @@ cp .env.example .env   # then set GEMINI_API_KEY
 npm run dev            # http://localhost:3000
 ```
 
+## Claude Artifact Build
+
+The same app also builds as a claude.ai artifact that runs on the viewer's own Claude account: no server, no API key.
+
+```bash
+npm run build:claude   # outputs dist-claude/
+```
+
+Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user` and `downloads` capabilities. Differences from the Gemini build: no live web search (News Mode is hidden; Grounded Ledger verdicts come from model knowledge, without sources), no infographic image generation, and token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
+
 The key is read by `server.ts` only; all Gemini calls are proxied through `/api/gemini/*`. For production: `npm run build && npm start`.
 
 ---

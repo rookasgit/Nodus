@@ -1,5 +1,10 @@
-// Browser-side Gemini client. Every call is proxied through server.ts (/api/gemini/*),
-// so the API key stays on the server and the @google/genai SDK is not bundled.
+// Browser-side AI client. In the Gemini build every call is proxied through
+// server.ts (/api/gemini/*), so the API key stays on the server and the
+// @google/genai SDK is not bundled. In the Claude artifact build the same calls
+// go to Claude through the artifact runtime (see claudeProvider.ts).
+
+import { IS_CLAUDE_ARTIFACT, AI_FEATURES } from './platform';
+import { claudeGenerateContent, claudeGenerateContentStream } from './claudeProvider';
 
 // Mirror of the SDK's schema Type enum (string values are what the API expects).
 export enum Type {
@@ -123,13 +128,15 @@ async function generateContentStream(payload: GeminiPayload): Promise<AsyncGener
 }
 
 export const getAI = () => ({
-  models: {
-    generateContent,
-    generateContentStream,
-  },
+  models: IS_CLAUDE_ARTIFACT
+    ? { generateContent: claudeGenerateContent, generateContentStream: claudeGenerateContentStream }
+    : { generateContent, generateContentStream },
 });
 
 export async function generateImage(prompt: string): Promise<string> {
+  if (!AI_FEATURES.imageGeneration) {
+    throw new Error('Image generation is not available in this build.');
+  }
   const res = await postJSON('/api/gemini/image', { prompt });
   const data = await res.json();
   return data.imageUrl || '';
@@ -183,6 +190,9 @@ export async function* withStreamTimeout<T>(
 }
 
 export async function calculateQueryCost(model: string, payload: any): Promise<number> {
+  if (IS_CLAUDE_ARTIFACT) {
+    return Math.ceil(JSON.stringify(payload?.contents ?? '').length / 4);
+  }
   try {
     const res = await postJSON('/api/gemini/count-tokens', { model, contents: payload?.contents });
     const data = await res.json();
@@ -194,6 +204,7 @@ export async function calculateQueryCost(model: string, payload: any): Promise<n
 }
 
 export async function fetchLiveContext(userPrompt: string): Promise<string> {
+  if (!AI_FEATURES.webSearch) return "";
   try {
     const res = await postJSON('/api/gemini/live-context', { userPrompt });
     const data = await res.json();

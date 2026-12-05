@@ -16,7 +16,8 @@
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
-      if ('serviceWorker' in navigator) {
+      // Skip inside a claude.ai artifact frame (window.claude), where service workers are refused
+      if ('serviceWorker' in navigator && !window.claude) {
         window.addEventListener('load', () => {
           navigator.serviceWorker.register('/sw.js').then(registration => {
             console.log('SW registered: ', registration);

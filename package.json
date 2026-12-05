@@ -6,10 +6,11 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:claude": "vite build --mode claude",
+    "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
-    "start": "NODE_ENV=production tsx server.ts"
+    "clean": "rm -rf dist dist-claude",
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

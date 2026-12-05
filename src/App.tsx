@@ -15,6 +15,8 @@ import { ExportArtifactBlock } from './components/ExportArtifactBlock';
 import { CanvasEditor, MarginNote } from './components/CanvasEditor';
 import { getAI, withRetry, calculateQueryCost, fetchLiveContext, withStreamTimeout, generateImage, Type } from './lib/gemini';
 import { MODEL_IDS, migrateModelId } from './models';
+import { AI_FEATURES, saveFile, safeStorage } from './lib/platform';
+import { CloudStore } from './lib/cloudStore';
 import { extractPartialField, parseAgentResponse, parseSynthesizerResponse } from './lib/streamExtractor';
 import { resilientJSONParse } from './utils/jsonParser';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
@@ -275,20 +277,28 @@ export default function App() {
 
     initializeSessions();
 
-    const savedSettings = localStorage.getItem(SETTINGS_KEY);
+    const applySavedSettings = (parsedSettings: any) => {
+      // Migrate retired model IDs to the current lineup (see src/models.ts)
+      Object.keys(parsedSettings).forEach(key => {
+        if (parsedSettings[key]?.model) {
+          parsedSettings[key].model = migrateModelId(parsedSettings[key].model);
+        }
+      });
+      setSettings(parsedSettings);
+    };
+
+    const savedSettings = safeStorage.getItem(SETTINGS_KEY);
     if (savedSettings) {
       try {
-        const parsedSettings = JSON.parse(savedSettings);
-        // Migrate retired model IDs to the current lineup (see src/models.ts)
-        Object.keys(parsedSettings).forEach(key => {
-          if (parsedSettings[key]?.model) {
-            parsedSettings[key].model = migrateModelId(parsedSettings[key].model);
-          }
-        });
-        setSettings(parsedSettings);
+        applySavedSettings(JSON.parse(savedSettings));
       } catch (e) {
         console.error('Failed to parse saved settings', e);
       }
+    } else if (CloudStore.enabled) {
+      // Claude build: browser storage may not persist in the artifact frame
+      CloudStore.loadSettings<any>().then(cloud => {
+        if (cloud && typeof cloud === 'object') applySavedSettings(cloud);
+      });
     }
   }, []);
 
@@ -330,7 +340,8 @@ export default function App() {
 
   // Save settings to local storage
   useEffect(() => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    safeStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    CloudStore.saveSettings(settings);
   }, [settings]);
 
   // Auto-scroll - ONLY when user sends a message, not on every update
@@ -1521,27 +1532,15 @@ const generateArtifactHTML = (conversation: any) => {
     }
 
     const md = generateArtifactMarkdown(currentConv, 'full');
-    const blob = new Blob([md], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const safeTitle = (currentConv?.title || 'report').toLowerCase().replace(/\s+/g, '_');
-    a.download = `${safeTitle}_full.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveFile(`${safeTitle}_full.md`, md, 'text/markdown');
   };
 
   const handleExportHTML = () => {
     if (!currentConv) return;
     const html = generateArtifactHTML(currentConv);
-    const blob = new Blob([html], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const safeTitle = (currentConv?.title || 'report').toLowerCase().replace(/\s+/g, '_');
-    a.download = `${safeTitle}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveFile(`${safeTitle}.html`, html, 'text/html');
   };
 
   const handleCopyText = () => {
@@ -1580,14 +1579,8 @@ const generateArtifactHTML = (conversation: any) => {
   const handleExportCanvas = () => {
     if (!currentConv) return;
     const md = generateArtifactMarkdown(currentConv, 'canvas');
-    const blob = new Blob([md], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const safeTitle = (currentConv?.title || 'report').toLowerCase().replace(/\s+/g, '_');
-    a.download = `${safeTitle}_canvas.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveFile(`${safeTitle}_canvas.md`, md, 'text/markdown');
   };
 
   const handleSuggestExperts = async (topic: string) => {
@@ -3520,7 +3513,7 @@ Write a concise rebuttal directly addressing that specific agent by name. Defend
     const newConv = { id: uuidv4(), title: 'New Conversation', messages: [], createdAt: Date.now(), customAgents: [], activeAgentIds: currentRoles.map(r => r.id), roleSettings: settings, mode: appMode };
     setConversations([newConv]);
     setCurrentId(newConv.id);
-    localStorage.removeItem(STORAGE_KEY);
+    safeStorage.removeItem(STORAGE_KEY);
   };
 
   const handleAddCustomAgent = (agent: CustomAgent) => {
@@ -4250,7 +4243,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                         sessionTokens={sessionTokens}
                         pendingInfographicPrompt={pendingInfographicPrompt}
                         isGeneratingImage={isGeneratingImage}
-                        onGenerateInfographic={handleGenerateInfographic}
+                        onGenerateInfographic={AI_FEATURES.imageGeneration ? handleGenerateInfographic : undefined}
                         imageUrl={group.synthMsg.imageUrl}
                         onAppendToCanvas={handleAppendToCanvas}
                         isExtractMode={isExtractMode}
@@ -4422,9 +4415,10 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
   // Visuals: If in LAB, force it to look enabled (green). Otherwise, use user preference.
   isNewsModeEnabled={appMode === 'LAB' || isNewsModeEnabled}
   // Action: Always pass a function so the button renders, but make it do nothing in LAB mode.
-  onToggleNewsMode={() => {
+  // Hidden when the backend has no web search (Claude artifact build)
+  onToggleNewsMode={AI_FEATURES.webSearch ? () => {
     if (appMode === 'COUNCIL') setIsNewsModeEnabled(!isNewsModeEnabled);
-  }}
+  } : undefined}
   isExtractMode={isExtractMode}
   onToggleExtractMode={() => setIsExtractMode(!isExtractMode)}
   isDesktopCanvasOpen={isDesktopCanvasOpen}
@@ -4683,12 +4677,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
               </button>
               <button 
                 onClick={() => {
-                  const blob = new Blob([canvasText], { type: 'text/markdown' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = 'nexus-draft.md';
-                  a.click();
+                  void saveFile('nexus-draft.md', canvasText, 'text/markdown');
                 }}
                 className="text-[10px] font-mono font-bold uppercase tracking-widest text-black bg-[#F2A900] px-4 py-2 hover:bg-[#FFD100] transition-colors"
               >

@@ -12,11 +12,21 @@ export const MODEL_IDS = {
   IMAGE_FALLBACK: 'gemini-3.1-flash-lite-image',
 } as const;
 
-export const MODELS: { id: string; name: string }[] = [
-  { id: MODEL_IDS.FAST, name: 'Gemini 3.1 Flash Lite (Fast)' },
-  { id: MODEL_IDS.BALANCED, name: 'Gemini 4 Hydrogen (Balanced)' },
-  { id: MODEL_IDS.DEEP, name: 'Gemini 4 Hydrogen (Deep Reasoning)' },
-];
+// The Claude artifact build keeps the same IDs (so saved sessions work in both
+// builds) and maps them to Claude model tiers: quick / default / complex.
+const IS_CLAUDE_BUILD = (import.meta as any).env?.MODE === 'claude';
+
+export const MODELS: { id: string; name: string }[] = IS_CLAUDE_BUILD
+  ? [
+      { id: MODEL_IDS.FAST, name: 'Claude Quick (Fast)' },
+      { id: MODEL_IDS.BALANCED, name: 'Claude Default (Balanced)' },
+      { id: MODEL_IDS.DEEP, name: 'Claude Complex (Deep Reasoning)' },
+    ]
+  : [
+      { id: MODEL_IDS.FAST, name: 'Gemini 3.1 Flash Lite (Fast)' },
+      { id: MODEL_IDS.BALANCED, name: 'Gemini 4 Hydrogen (Balanced)' },
+      { id: MODEL_IDS.DEEP, name: 'Gemini 4 Hydrogen (Deep Reasoning)' },
+    ];
 
 // Retired / renamed IDs that may still sit in saved settings or sessions.
 const LEGACY_MODEL_MAP: Record<string, string> = {
