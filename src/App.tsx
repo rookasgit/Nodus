@@ -46,6 +46,8 @@ interface FactCheck {
   sources?: { title: string, url: string }[];
 }
 
+type SessionTokens = { agentInput: number; agentOutput: number; synthInput: number; synthOutput: number };
+
 interface Message {
   id: string;
   roleId: string;
@@ -61,6 +63,8 @@ interface Message {
   synthesisMode?: SynthesisMode;
   fullAnalysis?: string;
   tokenCount?: number;
+  /** Token totals when this synthesis finished, kept so the telemetry survives a reload. */
+  sessionTokens?: SessionTokens;
   imageUrl?: string;
   rebuttals?: {
     id: string;
@@ -107,6 +111,7 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [isRosterOpen, setIsRosterOpen] = useState(false);
+  const [isRosterBenchOpen, setIsRosterBenchOpen] = useState(false);
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -127,7 +132,9 @@ export default function App() {
   useEffect(() => {
     if (IS_CLAUDE_ARTIFACT) isWebSearchAvailable().then(setWebSearchReady);
   }, []);
-  const [sessionTokens, setSessionTokens] = useState({ agentInput: 0, agentOutput: 0, synthInput: 0, synthOutput: 0 });
+  const [sessionTokens, setSessionTokens] = useState<SessionTokens>({ agentInput: 0, agentOutput: 0, synthInput: 0, synthOutput: 0 });
+  // Mirrors sessionTokens synchronously so a finished synthesis can snapshot it.
+  const tokensRef = useRef<SessionTokens>(sessionTokens);
   const [pendingInfographicPrompt, setPendingInfographicPrompt] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [canvasText, setCanvasText] = useState('');
@@ -228,17 +235,18 @@ export default function App() {
     return std ? std.name : id;
   });
 
-  const addAgentUsage = (u: TokenUsage) => setSessionTokens(prev => ({
-    ...prev,
-    agentInput: prev.agentInput + u.input,
-    agentOutput: prev.agentOutput + u.output
-  }));
-
-  const addSynthUsage = (u: TokenUsage) => setSessionTokens(prev => ({
-    ...prev,
-    synthInput: prev.synthInput + u.input,
-    synthOutput: prev.synthOutput + u.output
-  }));
+  const addTokens = (delta: Partial<SessionTokens>) => {
+    const t = tokensRef.current;
+    tokensRef.current = {
+      agentInput: t.agentInput + (delta.agentInput || 0),
+      agentOutput: t.agentOutput + (delta.agentOutput || 0),
+      synthInput: t.synthInput + (delta.synthInput || 0),
+      synthOutput: t.synthOutput + (delta.synthOutput || 0),
+    };
+    setSessionTokens(tokensRef.current);
+  };
+  const addAgentUsage = (u: TokenUsage) => addTokens({ agentInput: u.input, agentOutput: u.output });
+  const addSynthUsage = (u: TokenUsage) => addTokens({ synthInput: u.input, synthOutput: u.output });
 
   // Load from local storage on mount
   useEffect(() => {
@@ -446,7 +454,8 @@ export default function App() {
     });
   };
 
-  const moveAgent = (agentId: string, direction: 'left' | 'right') => {
+  /** `visibleIds`: the list the user sees, so a move swaps with the visible neighbour, not a hidden one. */
+  const moveAgent = (agentId: string, direction: 'left' | 'right', visibleIds?: string[]) => {
     if (!currentId || !currentConv) return;
     
     const defaultOrder = [
@@ -461,7 +470,13 @@ export default function App() {
     const index = currentOrder.indexOf(agentId);
     if (index === -1) return;
     
-    const newIndex = direction === 'left' ? index - 1 : index + 1;
+    let newIndex = direction === 'left' ? index - 1 : index + 1;
+    if (visibleIds) {
+      const v = visibleIds.indexOf(agentId);
+      const neighbour = visibleIds[direction === 'left' ? v - 1 : v + 1];
+      if (v === -1 || !neighbour) return;
+      newIndex = currentOrder.indexOf(neighbour);
+    }
     if (newIndex < 0 || newIndex >= currentOrder.length) return;
     
     const newOrder = [...currentOrder];
@@ -1920,7 +1935,7 @@ const generateArtifactHTML = (conversation: any) => {
     updateConv(sessionId, c => ({
       ...c,
       messages: c.messages.map(msg =>
-        msg.id === synthId ? { ...msg, isTyping: false, synthesizerData } : msg
+        msg.id === synthId ? { ...msg, isTyping: false, synthesizerData, sessionTokens: { ...tokensRef.current } } : msg
       )
     }));
     return { synthesizerData, fullText };
@@ -2769,6 +2784,16 @@ const generateArtifactHTML = (conversation: any) => {
     })
     .filter(Boolean) as (CustomAgent | ReturnType<typeof getActiveAgent>)[];
 
+  // In a Task Force session the roster shows the panel; Council thinkers who are not
+  // on it go in a collapsed section instead of cluttering the list (and repeating names).
+  const isTaskForceSession = appMode !== 'LAB' && !!currentConv?.taskForceName;
+  const rosterPanel = isTaskForceSession
+    ? allAvailableAgents.filter(a => a.id.startsWith('custom-') || activeAgentIds.includes(a.id))
+    : allAvailableAgents;
+  const rosterBench = isTaskForceSession
+    ? allAvailableAgents.filter(a => !rosterPanel.includes(a))
+    : [];
+
   if (conversations.length === 0 || !currentId) {
     return (
       <div className="flex items-center justify-center h-screen bg-black text-zinc-500 font-mono text-sm tracking-widest uppercase">
@@ -3176,13 +3201,14 @@ const generateArtifactHTML = (conversation: any) => {
                         isTyping={group.synthMsg.isTyping}
                         settings={activeSettings}
                         factCheck={group.synthMsg.factCheck}
+                        webSearchHint={webSearchReady ? undefined : SEARCH_SETUP_HINT}
                         onRetry={handleRetry}
                         onRegenerateWithFactCheck={handleRegenerateWithFactCheck}
                         onFactCheck={handleFactCheck}
                         synthesizerData={group.synthMsg.synthesizerData}
                         fullAnalysis={group.synthMsg.fullAnalysis}
                         tokenCount={group.synthMsg.tokenCount}
-                        sessionTokens={sessionTokens}
+                        sessionTokens={group.synthMsg.sessionTokens || (group.synthMsg.isTyping ? sessionTokens : undefined)}
                         pendingInfographicPrompt={pendingInfographicPrompt}
                         isGeneratingImage={isGeneratingImage}
                         onGenerateInfographic={AI_FEATURES.imageGeneration ? handleGenerateInfographic : undefined}
@@ -3424,11 +3450,7 @@ const generateArtifactHTML = (conversation: any) => {
         onBranch={handleBranchConversation}
         messages={messages}
         nameOf={(roleId) => speakerName(roleId, activeSettings, appMode)}
-        onTokenUsage={(usage) => setSessionTokens(prev => ({
-          ...prev,
-          agentInput: prev.agentInput + usage.input,
-          agentOutput: prev.agentOutput + usage.output
-        }))}
+        onTokenUsage={addAgentUsage}
       />
 
       <RetrospectiveModal 
@@ -3446,11 +3468,12 @@ const generateArtifactHTML = (conversation: any) => {
             onClick={e => e.stopPropagation()}
           >
             <div className="p-4 border-b border-zinc-800 flex justify-between items-center">
-              <h3 className="font-mono text-sm tracking-widest uppercase text-[#F4F4F0]">Active Roster</h3>
+              <h3 className="font-mono text-sm tracking-widest uppercase text-[#F4F4F0]">{isTaskForceSession ? 'Panel Roster' : 'Active Roster'}</h3>
               <button onClick={() => setIsRosterOpen(false)} className="text-zinc-500 hover:text-[#F4F4F0]"><X size={20}/></button>
             </div>
             <div className="p-4 overflow-y-auto overflow-x-hidden flex flex-col gap-2">
-              {allAvailableAgents.map((agent, index) => {
+              {(() => {
+                const renderRow = (agent: (typeof allAvailableAgents)[number], index: number, list: typeof allAvailableAgents) => {
                 const isActive = activeAgentIds.includes(agent.id);
                 return (
                   <div key={agent.id} className="flex items-center gap-2">
@@ -3463,7 +3486,7 @@ const generateArtifactHTML = (conversation: any) => {
                     </button>
                     <div className="flex flex-col gap-1">
                       <button
-                        onClick={() => moveAgent(agent.id, 'left')}
+                        onClick={() => moveAgent(agent.id, 'left', list.map(a => a.id))}
                         disabled={index === 0}
                         className="p-1 bg-black border border-zinc-900 text-zinc-500 hover:text-[#F4F4F0] hover:bg-zinc-900 transition-colors disabled:opacity-30"
                         title="Move Up"
@@ -3471,8 +3494,8 @@ const generateArtifactHTML = (conversation: any) => {
                         <ChevronUp size={14} />
                       </button>
                       <button
-                        onClick={() => moveAgent(agent.id, 'right')}
-                        disabled={index === allAvailableAgents.length - 1}
+                        onClick={() => moveAgent(agent.id, 'right', list.map(a => a.id))}
+                        disabled={index === list.length - 1}
                         className="p-1 bg-black border border-zinc-900 text-zinc-500 hover:text-[#F4F4F0] hover:bg-zinc-900 transition-colors disabled:opacity-30"
                         title="Move Down"
                       >
@@ -3497,7 +3520,34 @@ const generateArtifactHTML = (conversation: any) => {
                     )}
                   </div>
                 );
-              })}
+              };
+                return (
+                  <>
+                    {isTaskForceSession && (
+                      <div className="text-[10px] font-mono uppercase tracking-widest text-zinc-500 px-1">
+                        {currentConv?.taskForceName} panel
+                      </div>
+                    )}
+                    {rosterPanel.map((agent, index) => renderRow(agent, index, rosterPanel))}
+                    {rosterBench.length > 0 && (
+                      <div className="mt-2">
+                        <button
+                          onClick={() => setIsRosterBenchOpen(o => !o)}
+                          className="w-full text-left text-[10px] font-mono uppercase tracking-widest text-zinc-500 hover:text-[#F4F4F0] px-1 py-2 flex items-center gap-2"
+                        >
+                          {isRosterBenchOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          Council thinkers not on this panel ({rosterBench.length})
+                        </button>
+                        {isRosterBenchOpen && (
+                          <div className="flex flex-col gap-2 mt-1">
+                            {rosterBench.map((agent, index) => renderRow(agent, index, rosterBench))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               
               <div className="mt-4 pt-4 border-t border-zinc-800">
                 <div className="flex items-center gap-2">

@@ -102,6 +102,8 @@ interface ChatMessageProps {
   customAgents?: CustomAgent[];
   attachments?: { name: string }[];
   factCheck?: FactCheck;
+  /** Set when fact checks cannot search the web (Claude build without Exa): says so and how to fix it. */
+  webSearchHint?: string;
   onRetry?: (messageId: string) => void;
   onRegenerateWithFactCheck?: (messageId: string) => void;
   onFactCheck?: (messageId: string) => void;
@@ -191,7 +193,7 @@ const extractLinks = (text: string) => {
   return links;
 };
 
-export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, isWaiting, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, onRetry, onRegenerateWithFactCheck, onFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
+export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, isWaiting, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, webSearchHint, onRetry, onRegenerateWithFactCheck, onFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
   let agent = getActiveAgent(roleId, settings);
   let parameterConfig: { name: string, min: number, max: number, default: number } | null = null;
 
@@ -519,6 +521,9 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
               <CheckCircle size={12} />
               <span>Check Facts</span>
             </button>
+            {webSearchHint && (
+              <p className="mt-2 text-[11px] font-mono text-zinc-500 leading-snug">No web search: claims are checked against the model's own knowledge. {webSearchHint}</p>
+            )}
           </div>
         )}
 
@@ -612,6 +617,9 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
                 </motion.div>
               )}
             </AnimatePresence>
+            {webSearchHint && (factCheck.status === 'verified' || factCheck.status === 'warning' || factCheck.status === 'interpretation') && (
+              <p className="mt-2 text-[11px] font-mono text-zinc-500 leading-snug">Checked without web search, against the model's own knowledge. {webSearchHint}</p>
+            )}
           </div>
         )}
 

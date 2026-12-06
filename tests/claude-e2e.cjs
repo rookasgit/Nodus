@@ -126,6 +126,7 @@ const fakeRuntime = () => {
   const telemetry = await page.evaluate(() => document.body.textContent);
   console.log('telemetry snippet:', (telemetry.match(/SYSTEM TELEMETRY[\s\S]{0,400}/) || ['none'])[0].replace(/\s+/g, ' '));
   check('telemetry names the model that answered', /MODELS THAT ANSWERED/.test(telemetry) && /Claude Sonnet 5\.5/.test(telemetry));
+  check('telemetry counts tokens (estimated in the artifact)', /TOTAL SESSION USAGE:\s*[1-9]\d*\s*TOKENS \(EST\.\)/.test(telemetry), (telemetry.match(/TOTAL SESSION USAGE:[^A-Z]*TOKENS[^A-Z]*/) || ['none'])[0]);
   check('telemetry flags the Opus fallback', /Claude Opus 5\.5 → Claude complex tier \(fallback\)/.test(telemetry));
   const sessionHasSource = [...DB.values()].some(v => JSON.stringify(v).includes('https://example.org/four-day-week'));
   await page.waitForTimeout(2000);
@@ -185,6 +186,9 @@ const fakeRuntime = () => {
   const restored = await second.page.evaluate(() => document.body.innerText.includes('four-day week') || document.body.innerText.includes('Provocation from agent 1'));
   check('session restored from db in a fresh browser', restored);
   await second.page.waitForTimeout(500);
+  const restoredText = await second.page.evaluate(() => document.body.textContent);
+  check('telemetry survives a reload (snapshot on the synthesis)', /TOTAL SESSION USAGE:\s*[1-9]\d*\s*TOKENS/.test(restoredText));
+  check('without Exa: fact checks say they ran without web search', /checked against the model's own knowledge|Checked without web search/.test(restoredText));
   check('without Exa: News Mode shows CONNECT EXA', (await second.page.getByText('NEWS MODE: CONNECT EXA').count()) === 1);
   check('no page errors (2nd load)', second.errs.length === 0, second.errs.slice(0, 5));
 

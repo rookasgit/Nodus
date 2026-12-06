@@ -397,11 +397,16 @@ export function Synthesizer({
         {sessionTokens && (
           <div className="mt-12 border-t border-gray-800 pt-4 text-xs font-mono text-gray-500 tracking-widest uppercase">
             <div className="text-[#F4F4F0] font-bold">[ SYSTEM TELEMETRY ]</div>
-            <div className="flex justify-between mt-2">
+            {IS_CLAUDE_ARTIFACT && (
+              <div className="mt-1 normal-case tracking-normal text-gray-600">
+                Estimated from text length; Claude does not report token counts to artifacts.
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-1 mt-2">
               <span>COUNCIL INPUT (PROMPT): {sessionTokens.agentInput} T</span>
               <span>COUNCIL OUTPUT: {sessionTokens.agentOutput} T</span>
             </div>
-            <div className="flex justify-between mt-1">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-1 mt-1">
               <span>
                 SYNTHESIZER INPUT (CONTEXT): {sessionTokens.synthInput} T
               </span>
@@ -415,7 +420,7 @@ export function Synthesizer({
                   sessionTokens.agentOutput +
                   sessionTokens.synthInput +
                   sessionTokens.synthOutput}{" "}
-                TOKENS
+                {IS_CLAUDE_ARTIFACT ? 'TOKENS (EST.)' : 'TOKENS'}
               </span>
             </div>
           </div>
