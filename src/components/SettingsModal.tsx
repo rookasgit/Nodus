@@ -1,6 +1,7 @@
 import React from 'react';
 import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, MIXED_PANEL_MODELS, getBaseInstruction } from '../agents';
 import type { OpeningMode } from '../engine/debate';
+import type { ConvergenceSettings } from '../engine/stance';
 import { X } from 'lucide-react';
 import { MODEL_IDS } from '../models';
 
@@ -12,11 +13,13 @@ interface SettingsModalProps {
   appMode: 'COUNCIL' | 'LAB';
   openingMode: OpeningMode;
   onOpeningModeChange: (mode: OpeningMode) => void;
+  convergence: ConvergenceSettings;
+  onConvergenceChange: (c: ConvergenceSettings) => void;
 }
 
 type PanelModels = 'uniform' | 'mixed' | 'custom';
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, settings, onSettingsChange, appMode, openingMode, onOpeningModeChange }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, settings, onSettingsChange, appMode, openingMode, onOpeningModeChange, convergence, onConvergenceChange }) => {
   const currentRoles = appMode === 'LAB' ? LAB_ROLES : ROLES;
   const modelOf = (roleId: string) => (settings[roleId] || DEFAULT_SETTINGS[roleId])?.model;
   const roleModels = currentRoles.map(r => modelOf(r.id));
@@ -78,6 +81,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
                     </span>
                   </label>
                 ))}
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-sm font-mono uppercase tracking-widest text-[#F4F4F0] mb-2">Convergence Check</h3>
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input type="checkbox" checked={convergence.enabled} onChange={(e) => onConvergenceChange({ ...convergence, enabled: e.target.checked })} className="mt-1 accent-zinc-200" data-testid="convergence-enabled" />
+                <span>
+                  <span className="block text-sm text-[#F4F4F0]">Measure panel agreement after each round</span>
+                  <span className="block text-xs text-zinc-500">One quick-tier call per round compares the agents' stances. When agreement passes the threshold, an "Inject friction" button lets the minority voice argue against the consensus (one more call, only when you press it).</span>
+                </span>
+              </label>
+              <div className="mt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-mono uppercase tracking-widest text-zinc-500">Converging at</span>
+                  <span className="text-xs font-mono font-bold text-[#F4F4F0]">{convergence.threshold}%</span>
+                </div>
+                <input
+                  type="range" min="50" max="95" step="5"
+                  value={convergence.threshold}
+                  disabled={!convergence.enabled}
+                  onChange={(e) => onConvergenceChange({ ...convergence, threshold: parseInt(e.target.value) })}
+                  className="w-full accent-[#E03C31] h-1 bg-zinc-800 rounded-none appearance-none cursor-pointer disabled:opacity-40"
+                />
               </div>
             </div>
 

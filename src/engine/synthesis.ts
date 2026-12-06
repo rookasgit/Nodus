@@ -6,10 +6,10 @@
 import { withRetry } from '../lib/gemini';
 import { parseSynthesizerResponse } from '../lib/streamExtractor';
 import { MODEL_IDS } from '../models';
-import { AIClient, EngineAgent, EngineMessage, NameOf, TokenUsage, buildUserContentsWithAttachments, getAgentGenerationConfig, readStream } from './shared';
+import { AIClient, AgentStance, EngineAgent, EngineMessage, NameOf, TokenUsage, buildUserContentsWithAttachments, getAgentGenerationConfig, readStream } from './shared';
 import { Source, runLedgerPrepass } from './factCheck';
 import {
-  SynthesisMode, buildSynthesisCorrections, buildSynthesisPrompt, formatTranscript, getStrategyInstruction,
+  SynthesisMode, buildSynthesisCorrections, buildTrackedStancesBlock, buildSynthesisPrompt, formatTranscript, getStrategyInstruction,
   synthesisResponseSchema, withTaskForcePurpose,
 } from './prompts';
 
@@ -65,6 +65,10 @@ export interface SynthesisInput {
    * the previous synthesis' verified facts and appends the corrections.
    */
   corrections?: { feedback: string; previousFacts: any[] };
+  /** Each agent's latest tracked stance in the round (Phase 2); empty for older sessions. */
+  stances?: { name: string; stance: AgentStance }[];
+  /** Pairwise agreement from the round's latest convergence check, if one ran. */
+  agreementPairs?: { agent1: string; agent2: string; agreement: number }[];
 }
 
 export interface SynthesisResult {
@@ -75,6 +79,7 @@ export interface SynthesisResult {
 
 export const buildSynthesisPayload = (input: SynthesisInput, context: string, factCheckerResults: any[]) => {
   let prompt = buildSynthesisPrompt(input.userText, input.activeAgentNames.join(', '), context, factCheckerResults, getStrategyInstruction(input.mode));
+  prompt += buildTrackedStancesBlock((input.stances || []).map(s => ({ name: s.name, ...s.stance })), input.agreementPairs);
   if (input.corrections) prompt += buildSynthesisCorrections(input.corrections.feedback);
   return {
     model: input.synthAgent.model || MODEL_IDS.DEEP,

@@ -6,7 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const { runOpeningRound, runIndependentOpening, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } = await import('../src/engine/debate.ts');
+const { runOpeningRound, runIndependentOpening, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter, runFrictionTurn, parseAgentReply } = await import('../src/engine/debate.ts');
+const { checkConvergence, summarizeConvergence, parseStance, stanceFromObject } = await import('../src/engine/stance.ts');
 const { runLedgerPrepass, checkFacts, parseFactCheckStatus } = await import('../src/engine/factCheck.ts');
 const { synthesize } = await import('../src/engine/synthesis.ts');
 const { reviewDraft } = await import('../src/engine/canvas.ts');
@@ -174,11 +175,100 @@ const snapshot: Record<string, any> = {};
   const pa = calls.find(c => c.payload.model === MODEL_IDS.BALANCED)!.payload;
   snapshot['debate.agent'] = pa;
   check('debate: one call per agent, each with its model', calls.length === 2 && calls.some(c => c.payload.model === MODEL_IDS.DEEP));
-  check('debate: agent persona + panel discipline + JSON directive + schema', pa.config.systemInstruction === 'SYS-A' + P.PERSONA_DISCIPLINE + P.AGENT_JSON_DIRECTIVE && pa.config.responseSchema.required.join() === 'full_analysis,provocation');
+  check('debate: agent persona + panel discipline + JSON directive + schema', pa.config.systemInstruction === 'SYS-A' + P.PERSONA_DISCIPLINE + P.AGENT_JSON_DIRECTIVE && pa.config.responseSchema.required.join() === 'full_analysis,provocation,stance,confidence,would_change_mind_if,stance_changed_from_previous');
   check('debate: prompt names the panelist and quotes the council as data', pa.contents.startsWith(rules + 'You are the panelist "Adam Curtis".') && pa.contents.includes('<panel>\n### Adam Curtis:\nShort A\n\n### Demis Hassabis:\nShort B\n</panel>') && pa.contents.includes('<question>\nBan cars?\n</question>'));
   check('debate: asks for a concession and a stance change, not a defence', pa.contents.includes('concede the strongest point') && pa.contents.includes('whether your position has changed') && !pa.contents.includes('Defend your worldview'));
   check('debate: partials stream per agent', partials.some(s => s.startsWith('societal:')));
   check('debate: one failure does not block the other', done.societal?.provocation === 'Sharp line.' && errors.join() === 'tech');
+}
+
+{
+  // Phase 2: the agent's previous stance goes into its debate prompt; replies carry stances.
+  const stanceJSON = JSON.stringify({ provocation: 'P.', full_analysis: 'F.', stance: 'Cars should go', confidence: 80, would_change_mind_if: 'Freight data', stance_changed_from_previous: true });
+  const { ai, calls } = fakeAI(() => stanceJSON);
+  const done: any = {};
+  await runDebateRound({ agents: [agentA, agentB], debateRules: '', problem: 'Ban cars?', council: [{ name: 'Adam Curtis', text: 'Short A' }],
+    previousStances: { societal: { stance: 'Cars are a symptom', confidence: 55, wouldChangeMindIf: '', changed: false } } }, ai, { onAgentDone: (id, r) => { done[id] = r; } });
+  const pa = calls.find(c => c.payload.config.systemInstruction.startsWith('SYS-A'))!.payload;
+  const pb = calls.find(c => c.payload.config.systemInstruction.startsWith('SYS-B'))!.payload;
+  snapshot['debate.agent.previousStance'] = pa.contents;
+  check('debate: previous stance given to the agent that has one', pa.contents.includes('Your previous stance: "Cars are a symptom" (confidence 55)') && !pb.contents.includes('Your previous stance'));
+  check('debate: stance parsed from the reply', done.societal?.stance?.stance === 'Cars should go' && done.societal.stance.confidence === 80 && done.societal.stance.changed === true && done.societal.stance.wouldChangeMindIf === 'Freight data');
+}
+
+// --- stance tracking: parsing, convergence, friction (Phase 2) -----------------------
+
+check('stance: absent keys mean no stance (old replies)', parseAgentReply(agentJSON).stance === undefined && parseStance('not json') === undefined);
+check('stance: fenced JSON parsed, confidence clamped, string booleans read', (() => {
+  const st = parseStance('```json\n' + JSON.stringify({ provocation: 'p', stance: ' S ', confidence: 140, stance_changed_from_previous: 'true' }) + '\n```');
+  return st?.stance === 'S' && st.confidence === 100 && st.changed === true && st.wouldChangeMindIf === '';
+})());
+check('stance: a 0-1 fraction is read as a share of 100; missing confidence defaults to 50', stanceFromObject({ stance: 's', confidence: 0.75 })?.confidence === 75 && stanceFromObject({ stance: 's' })?.confidence === 50);
+check('stance: directive and schema carry the four keys; confidence defined as warrant', ['"stance"', '"confidence"', '"would_change_mind_if"', '"stance_changed_from_previous"'].every(k => P.AGENT_JSON_DIRECTIVE.includes(k)) && P.AGENT_JSON_DIRECTIVE.includes('not how sure you feel') && P.agentResponseSchema().properties.confidence.type === 'INTEGER');
+check('stance: Socratic mode defines the stance as the weakest assumption', P.DEBATE_FORMAT_RULES.SOCRATIC.includes('stance field names the assumption the agent thinks is weakest'));
+check('stance: orchestrator schema and prompt carry the stance keys', P.orchestratorResponseSchema().properties.responses.items.required.includes('stance') && P.buildOrchestratorPrompt('', 'q', '', '').includes('"stance_changed_from_previous"'));
+{
+  const { ai } = fakeAI(() => JSON.stringify({ responses: [{ agentId: 'societal', provocation: 'P', full_analysis: 'F', stance: 'S1', confidence: 70, would_change_mind_if: 'W', stance_changed_from_previous: false }, { agentId: 'tech', provocation: 'P2', full_analysis: 'F2' }] }));
+  const r: any = await runOpeningRound({ agents: [agentA, agentB], text: 'x', attachments: [], liveContext: '', history: [], nameOf, debateRules: '', useSearch: false }, ai);
+  check('stance: quick opening reads stances per agent, none when missing', r.responses[0].stance?.stance === 'S1' && r.responses[0].stance.confidence === 70 && r.responses[1].stance === undefined);
+}
+const stA = { stance: 'Ban them', confidence: 80, wouldChangeMindIf: '', changed: false };
+const stB = { stance: 'Ban them gradually', confidence: 60, wouldChangeMindIf: '', changed: false };
+const stC = { stance: 'Price them instead', confidence: 70, wouldChangeMindIf: '', changed: false };
+const convInput = { question: 'Ban cars?', stances: [{ agentId: 'societal', name: 'Adam Curtis', stance: stA }, { agentId: 'tech', name: 'Demis Hassabis', stance: stB }, { agentId: 'futurist', name: 'Jeff Mills', stance: stC }] };
+{
+  // Forced agreement: the judge says the panel agrees; the minority is the one least agreed with.
+  const { ai, calls } = fakeAI(() => JSON.stringify({ pairs: [
+    { agent1: 'Adam Curtis', agent2: 'Demis Hassabis', agreement: 95 },
+    { agent1: 'Adam Curtis', agent2: 'Jeff Mills', agreement: 80 },
+    { agent1: 'demis hassabis', agent2: 'Jeff Mills', agreement: 75 },
+    { agent1: 'Jeff Mills', agent2: 'Adam Curtis', agreement: 10 }, // duplicate pair: ignored
+    { agent1: 'Nobody', agent2: 'Adam Curtis', agreement: 0 }, // unknown agent: ignored
+  ], consensus: 'Cars should be banned.' }));
+  const usage: any[] = [];
+  const r = await checkConvergence(convInput, ai, { onUsage: u => usage.push(u) });
+  const p = calls[0].payload;
+  snapshot['convergence'] = p;
+  check('convergence: one quick-tier call with a schema', calls.length === 1 && calls[0].fn === 'generate' && p.model === MODEL_IDS.FAST && p.config.responseSchema.required.join() === 'pairs,consensus');
+  check('convergence: positions delimited as data, with confidence', p.contents.includes('<positions>\nAdam Curtis (confidence 80): Ban them\nDemis Hassabis (confidence 60): Ban them gradually\nJeff Mills (confidence 70): Price them instead\n</positions>'));
+  check('convergence: mean of valid pairs, duplicates and unknown names dropped', r.pairs.length === 3 && r.agreement === 83 && r.consensus === 'Cars should be banned.');
+  check('convergence: forced agreement passes the default threshold', r.agreement >= 70);
+  check('convergence: minority is the agent with the lowest mean agreement', r.minorityId === 'futurist');
+  check('convergence: usage reported', usage.length === 1 && usage[0].input === 3);
+}
+{
+  const { ai } = fakeAI(() => 'garbage');
+  const failed = await quiet(() => checkConvergence(convInput, ai).then(() => false, () => true));
+  const tooFew = await checkConvergence({ question: 'q', stances: [convInput.stances[0]] }, ai).then(() => false, () => true);
+  check('convergence: unusable reply and fewer than two stances throw', failed && tooFew);
+  const low = summarizeConvergence(convInput, [{ agent1: 'Adam Curtis', agent2: 'Jeff Mills', agreement: 5 }], '');
+  check('convergence: low agreement stays below the threshold', low.agreement === 5 && low.agreement < 70);
+  // Live run 12-06 (Lab panel): the check failed. A judge writing "Empiricist" for "The Empiricist" dropped every pair.
+  const lab = { question: 'q', stances: [
+    { agentId: 'lab-empiricist', name: 'The Empiricist', stance: stA },
+    { agentId: 'lab-secondorder', name: 'The Second-Order Analyst', stance: stB },
+    { agentId: 'lab-operator', name: 'The Operator', stance: stC },
+  ] };
+  const loose = summarizeConvergence(lab, [
+    { agent1: 'Empiricist', agent2: 'second order analyst', agreement: 40 },
+    { agent1: 'the empiricist', agent2: 'Operator', agreement: 60 },
+    { agent1: 'Second-Order', agent2: 'lab-operator', agreement: 80 },
+  ], 'c');
+  check('convergence: names matched loosely (no "The", case, punctuation, prefix, agent id)', loose.pairs.length === 3 && loose.agreement === 60 && loose.minorityId === 'lab-empiricist');
+  const ambiguous = summarizeConvergence({ question: 'q', stances: [{ agentId: 'x', name: 'The Analyst A', stance: stA }, { agentId: 'y', name: 'The Analyst B', stance: stB }] }, [{ agent1: 'Analyst', agent2: 'The Analyst B', agreement: 50 }], '');
+  check('convergence: an ambiguous partial name is dropped, not guessed', ambiguous.pairs.length === 0);
+  const why = await quiet(() => checkConvergence(convInput, fakeAI(() => JSON.stringify({ pairs: [{ agent1: 'Nobody', agent2: 'Else', agreement: 9 }], consensus: '' })).ai).catch(e => e.message));
+  check('convergence: a failure says why, with the start of the reply', /no pairs matched the panel's names \(reply: \{"pairs"/.test(why), why);
+}
+{
+  const frictionJSON = JSON.stringify({ provocation: 'The ban fails.', full_analysis: 'Because…', stance: 'Ban fails', confidence: 40, would_change_mind_if: 'X', stance_changed_from_previous: true });
+  const { ai, calls } = fakeAI(() => frictionJSON);
+  const r = await runFrictionTurn({ agent: agentA, debateRules: rules, problem: 'Ban cars?', consensus: 'Cars should be banned.', council: [{ name: 'Adam Curtis', text: 'Short A' }], previousStance: stA }, ai);
+  const p = calls[0].payload;
+  snapshot['friction'] = p;
+  check('friction: persona + discipline + directive + schema', p.config.systemInstruction === 'SYS-A' + P.PERSONA_DISCIPLINE + P.AGENT_JSON_DIRECTIVE && p.config.responseSchema.required.includes('stance'));
+  check('friction: consensus delimited, steelman against it, no invented evidence', p.contents.includes('<consensus>\nCars should be banned.\n</consensus>') && p.contents.includes('strongest case against this consensus') && p.contents.includes('Do not invent evidence') && p.contents.includes('Your previous stance: "Ban them"'));
+  check('friction: reply and stance parsed', r.provocation === 'The ban fails.' && r.stance?.changed === true);
 }
 
 // --- single-agent actions ---------------------------------------------------------
@@ -244,6 +334,18 @@ const snapshot: Record<string, any> = {};
 }
 
 // --- synthesis ----------------------------------------------------------------------
+
+{
+  const { ai, calls } = fakeAI(() => synthJSON);
+  await synthesize({ mode: 'standard', userText: 'Ban cars?', agentMessages: round.slice(1), nameOf, activeAgentNames: ['Adam Curtis', 'Demis Hassabis'], synthAgent, roundMessages: round,
+    corrections: { feedback: 'f', previousFacts: [] },
+    stances: [{ name: 'Adam Curtis', stance: { ...stA, changed: true, wouldChangeMindIf: 'Freight data' } }, { name: 'Demis Hassabis', stance: stB }],
+    agreementPairs: [{ agent1: 'Adam Curtis', agent2: 'Demis Hassabis', agreement: 95 }] }, ai);
+  const sp: string = calls[0].payload.contents[0].parts.at(-1).text;
+  snapshot['synthesize.stances'] = P.buildTrackedStancesBlock([{ name: 'Adam Curtis', ...stA }], [{ agent1: 'Adam Curtis', agent2: 'Demis Hassabis', agreement: 95 }]);
+  check('synthesis: tracked stances and measured agreement passed to the synthesizer', sp.includes('<stances>\n- Adam Curtis: Ban them (confidence 80; changed position during the debate). Would change mind if: Freight data\n- Demis Hassabis: Ban them gradually (confidence 60)') && sp.includes('- Adam Curtis / Demis Hassabis: 95') && sp.includes('Base heatmap_data on these positions'));
+  check('synthesis: no stance block for sessions without stances', P.buildTrackedStancesBlock([]) === '');
+}
 
 {
   const { ai, calls } = fakeAI((p) => p.config?.responseSchema ? grounded(synthJSON) : ledger);
