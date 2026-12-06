@@ -6,7 +6,7 @@
 import { migrateModelId, MODEL_IDS, CLAUDE_MODELS } from '../models';
 import { useCapability } from './platform';
 import { recordServedModel } from './modelUsage';
-import { isWebSearchAvailable, webSearch, deriveSearchQuery, toGroundingMetadata, type WebSource } from './webSearch';
+import { isWebSearchAvailable, isWebFetchAvailable, webSearch, webFetch, deriveSearchQuery, toGroundingMetadata, type WebSource } from './webSearch';
 import type { GeminiPayload, GeminiGenerateResponse, GeminiStreamChunk } from './gemini';
 
 type Turn = { role: 'user' | 'assistant'; content: string };
@@ -180,18 +180,43 @@ async function buildRequest(payload: GeminiPayload, mode: 'generate' | 'stream')
     const lastUser = [...turns].reverse().find((t) => t.role === 'user')?.content || '';
     if (mode === 'generate' && toolsSupported) {
       // Fact-checking: let Claude search as it verifies each claim.
+      const addSources = (found: WebSource[]) => {
+        for (const s of found) if (!sources.some((x) => x.url === s.url)) sources.push(s);
+      };
       tools = [{
         name: 'web_search',
-        description: 'Search the live web. Returns result titles, URLs, dates and excerpts. Use it to verify facts and find current data.',
-        inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'A focused search query' } }, required: ['query'] },
+        description: 'Search the live web (Exa). Returns result titles, URLs, dates and excerpts. Use it to verify facts and find current data.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'A description of the page that would settle the claim (e.g. "official 2024 statistics on X"), not bare keywords' },
+            objective: { type: 'string', description: 'Which sources should rank first and which facts or figures to pull out of them' },
+          },
+          required: ['query'],
+        },
         execute: async (input: { [k: string]: unknown }, ctx: { signal: AbortSignal }) => {
-          const r = await webSearch(String(input.query ?? ''), 5, ctx.signal);
+          const objective = typeof input.objective === 'string' && input.objective.trim() ? input.objective : undefined;
+          const r = await webSearch(String(input.query ?? ''), 5, ctx.signal, objective);
           if (!r) throw new Error('Web search is unavailable right now.');
-          for (const s of r.sources) if (!sources.some((x) => x.url === s.url)) sources.push(s);
+          addSources(r.sources);
           return r.text.slice(0, 8000);
         },
       }];
-      preface.push('You have a web_search tool (Google Search is not available; use web_search instead). Verify facts against current sources with a few focused searches before answering. Do not narrate your searching: write only the final answer, in the format requested.');
+      if (isWebFetchAvailable()) {
+        tools.push({
+          name: 'read_pages',
+          description: 'Read the full text of up to 3 web pages (https URLs). Use it when search excerpts do not settle a claim, or to check a URL a claim cites.',
+          inputSchema: { type: 'object', properties: { urls: { type: 'array', items: { type: 'string' }, description: 'https URLs, at most 3' } }, required: ['urls'] },
+          execute: async (input: { [k: string]: unknown }, ctx: { signal: AbortSignal }) => {
+            const urls = Array.isArray(input.urls) ? input.urls.map(String) : [];
+            const r = await webFetch(urls, 4000, ctx.signal);
+            if (!r) throw new Error('Reading pages is unavailable right now.');
+            addSources(r.sources);
+            return r.text.slice(0, 8000);
+          },
+        });
+      }
+      preface.push(`You have a web_search tool${isWebFetchAvailable() ? ' and a read_pages tool' : ''} (Google Search is not available; use these instead). Verify facts against current sources with a few focused searches before answering: describe the page that would settle each claim and say in objective which figures to pull${isWebFetchAvailable() ? '; read a page in full when the excerpts are not enough' : ''}. Do not narrate your searching: write only the final answer, in the format requested.`);
     } else if (/CURRENT GLOBAL CONTEXT/.test(lastUser)) {
       preface.push('Live web results are included in the prompt under CURRENT GLOBAL CONTEXT. Use them for current facts; you have no other web access.');
     } else {
