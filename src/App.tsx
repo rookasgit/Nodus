@@ -3256,22 +3256,6 @@ const generateArtifactHTML = (conversation: any) => {
           )}
         </main>
 
-        {/* Persistent Bottom Bar (Mobile Only) */}
-        <div 
-          className="lg:hidden sticky bottom-0 z-20 w-full bg-[#141414] border-t-2 border-[#005A9C] p-3 text-center cursor-pointer shadow-[0_-10px_20px_rgba(0,0,0,0.5)]"
-          onClick={() => {
-            if (canvasText.trim() === '' && artifactBuffer.length > 0) {
-              setCanvasText(artifactBuffer.join('\n\n'));
-              setArtifactBuffer([]);
-            }
-            setIsCanvasOpen(true);
-          }}
-        >
-          <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-[#F4F4F0]">
-            [ ARTIFACT BUFFER: {artifactBuffer.length} FRAGMENTS ]
-          </span>
-        </div>
-
         {/* Input Area */}
         <div className="relative z-10 shrink-0 w-full bg-black/70 backdrop-blur-md border-t border-[#F4F4F0]/5">
           <div className="max-w-6xl mx-auto">
@@ -3303,6 +3287,21 @@ const generateArtifactHTML = (conversation: any) => {
                 )}
                 
               </div>
+
+              {/* Canvas (mobile): the desktop canvas toggle lives in ChatInput */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (canvasText.trim() === '' && artifactBuffer.length > 0) {
+                    setCanvasText(artifactBuffer.join('\n\n'));
+                    setArtifactBuffer([]);
+                  }
+                  setIsCanvasOpen(true);
+                }}
+                className="lg:hidden shrink-0 ml-3 text-[10px] font-mono uppercase tracking-widest text-zinc-400 hover:text-[#F4F4F0] transition-colors"
+              >
+                Canvas{artifactBuffer.length > 0 ? ` (${artifactBuffer.length})` : ''}
+              </button>
             </div>
 <ChatInput 
   onSend={handleSend} 

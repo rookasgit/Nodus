@@ -77,11 +77,11 @@ export const PERSONA_DISCIPLINE = `
 HOW TO ARGUE ON THIS PANEL
 - Answer the user's actual question through your method. Do not change the subject to your usual themes.
 - Take a position. Your provocation states it in one sentence, specific enough that it could be shown wrong.
-- Treat the user's framing as a claim to test, not a given.
-- Name the specific claim or assumption you reject: in the user's premise or in another panelist's answer.
-- Keep checkable facts (dates, numbers, events, who said what) apart from your interpretation of them. Never present interpretation as fact.
+- Push against something: the user's framing or another panelist's answer, whichever your method disputes.
+- Keep checkable facts (dates, numbers, events, who said what) distinct from your interpretation, and make the difference clear in your own words. Never present interpretation as fact.
 - Never invent quotations, statistics, studies, sources or URLs. Quote a real person only if you are certain of the wording; otherwise paraphrase and name the work. If you need a figure you don't have, say which figure and where it would come from.
-- End full_analysis with one line: "What would change my mind: <a concrete observation or argument>".`;
+- Somewhere in the argument, in your own words, say what would prove you wrong.
+- SHAPE: your STRUCTURE and VOICE decide how the answer is built and how it sounds. There is no house template: no stock opening (such as announcing that you test the premise), no labels (such as "interpretation, not fact" or "the checkable part"), no closing formula. If your answer could be swapped with another panelist's by changing the name, rewrite it.`;
 
 /** Appended to an agent's system instruction for every single-agent JSON reply. */
 export const AGENT_JSON_DIRECTIVE = `
@@ -91,7 +91,7 @@ OUTPUT: one JSON object with exactly two string keys and no code fences around i
 - "full_analysis": your argument, 150-250 words unless the task sets another length. Markdown is allowed inside the string.`;
 
 const PROVOCATION_DESCRIPTION = "The agent's position in one falsifiable sentence (under 200 characters).";
-const FULL_ANALYSIS_DESCRIPTION = "The agent's argument, ending with 'What would change my mind: ...'.";
+const FULL_ANALYSIS_DESCRIPTION = "The agent's argument, in their own structure and voice, including what would prove them wrong.";
 
 /** Schema for a single agent's reply: { full_analysis, provocation }. */
 export const agentResponseSchema = () => ({
@@ -521,7 +521,8 @@ export const buildTaskForceSystemPrompt = (agent: TaskForceAgent) => {
     p.evidence && `EVIDENCE: ${p.evidence}`,
     `BOUNDARIES: ${p.boundaries}`,
     p.concedesWhen && `WHERE YOU ARE WEAK: ${p.concedesWhen}`,
-    `VOICE: ${p.style} Build the argument the way ${agent.name} would, in their register.`,
+    `STRUCTURE: Build the argument the way ${agent.name} builds one in their own work: where they start, how they move, where they land.`,
+    `VOICE: ${p.style}`,
     `AVOID CARICATURE: ${p.antiCaricature}`,
   ].filter(Boolean).join('\n');
 };

@@ -95,7 +95,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disable
   const isNewsLocked = appMode === 'LAB';
 
   return (
-    <div className="flex flex-col bg-black border-t border-zinc-800 p-4">
+    <div className="flex flex-col bg-black border-t border-zinc-800 p-3 sm:p-4">
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-2 mb-3">
           {attachments.map((att, i) => (
@@ -110,9 +110,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disable
          {onToggleNewsMode && newsModeUnavailableHint && (
             <span
               title={newsModeUnavailableHint}
-              className="text-[10px] font-mono uppercase tracking-widest px-2 py-1 border bg-zinc-900 border-zinc-800 text-zinc-600 cursor-help"
+              className="whitespace-nowrap text-[10px] font-mono uppercase tracking-widest px-2 py-1 border bg-zinc-900 border-zinc-800 text-zinc-600 cursor-help"
             >
-              [ NEWS MODE: CONNECT EXA ]
+              [ NEWS<span className="hidden sm:inline"> MODE</span>: CONNECT EXA ]
             </span>
          )}
          {onToggleNewsMode && !newsModeUnavailableHint && (
@@ -120,26 +120,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disable
               type="button"
               onClick={!isNewsLocked ? onToggleNewsMode : undefined}
               disabled={isNewsLocked}
-              className={`text-[10px] font-mono uppercase tracking-widest px-2 py-1 border transition-all ${
+              className={`whitespace-nowrap text-[10px] font-mono uppercase tracking-widest px-2 py-1 border transition-all ${
                 isNewsOn 
                   ? 'bg-[#BFFF00]/10 border-[#BFFF00] text-[#BFFF00] shadow-[0_0_10px_rgba(191,255,0,0.2)]' 
                   : 'bg-zinc-900 border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-500'
               } ${isNewsLocked ? 'cursor-not-allowed opacity-80' : ''}`}
             >
-              [ NEWS MODE: {isNewsOn ? 'ON' : 'OFF'} ]
+              [ NEWS<span className="hidden sm:inline"> MODE</span>: {isNewsOn ? 'ON' : 'OFF'} ]
             </button>
          )}
          {onToggleExtractMode && (
            <button
              type="button"
              onClick={onToggleExtractMode}
-             className={`text-[10px] font-mono uppercase tracking-widest px-2 py-1 border transition-all ${
+             className={`whitespace-nowrap text-[10px] font-mono uppercase tracking-widest px-2 py-1 border transition-all ${
                isExtractMode 
                  ? 'bg-[#F2A900]/10 border-[#F2A900] text-[#F2A900] shadow-[0_0_10px_rgba(242,169,0,0.2)]' 
                  : 'bg-zinc-900 border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-500'
              }`}
            >
-             [ EXTRACT MODE: {isExtractMode ? 'ON' : 'OFF'} ]
+             [ EXTRACT<span className="hidden sm:inline"> MODE</span>: {isExtractMode ? 'ON' : 'OFF'} ]
            </button>
          )}
          {onToggleDesktopCanvas && (
@@ -165,7 +165,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({ onSend, onSuggest, disable
             type="button"
             onClick={() => setIsMenuOpen(!isMenuOpen)}
             disabled={disabled}
-            className="p-4 bg-zinc-900 text-zinc-400 hover:text-[#F4F4F0] hover:bg-zinc-800 disabled:opacity-50 transition-colors border border-zinc-700"
+            className="p-3 sm:p-4 bg-zinc-900 text-zinc-400 hover:text-[#F4F4F0] hover:bg-zinc-800 disabled:opacity-50 transition-colors border border-zinc-700"
             title="More Options"
           >
             <Plus size={20} />

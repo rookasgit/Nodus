@@ -329,7 +329,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
       
       {/* Gavel Button (Absolute positioned) */}
       {!isTyping && roleId !== 'user' && roleId !== 'synthesizer' && onRebuttal && (
-         <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+         <div className="absolute top-2 right-2 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity z-10">
            <div className="relative">
              <button
                onClick={() => setShowGavelDropdown(!showGavelDropdown)}
@@ -365,12 +365,12 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
        )}
       
       <div 
-        className={`w-full flex-1 ${roleId === 'user' ? 'text-right border-r-2 pr-4' : roleId === 'synthesizer' ? 'border-l-2 pl-4' : ''}`}
+        className={`w-full flex-1 ${roleId === 'user' ? 'text-right border-r-2 pr-4' : roleId === 'synthesizer' ? 'border-l-2 pl-2 md:pl-4' : ''}`}
         style={{ borderColor: agent.color }}
       >
         {/* Parameter Slider */}
         {!isTyping && parameterConfig && onParameterChange && (
-          <div className="mb-4 pb-4 border-b border-zinc-800/50">
+          <div className="mb-3 pb-3 md:mb-4 md:pb-4 border-b border-zinc-800/50">
             <ParameterSlider 
               value={settings[roleId]?.parameterValue ?? parameterConfig.default}
               min={parameterConfig.min}

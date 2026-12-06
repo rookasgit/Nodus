@@ -126,7 +126,7 @@ export function Synthesizer({
     data.alignment_quotes
   ) {
     return (
-      <div className="flex flex-col gap-8 w-full max-w-7xl mx-auto p-6 bg-[#0a0a0a] text-[#F4F4F0] rounded-xl shadow-2xl border border-[#F4F4F0]/10 font-mono">
+      <div className="flex flex-col gap-8 w-full max-w-7xl mx-auto p-3 md:p-6 bg-[#0a0a0a] text-[#F4F4F0] rounded-xl shadow-2xl border border-[#F4F4F0]/10 font-mono">
         {/* Header Section */}
         <div className="border-b border-[#F4F4F0]/20 pb-6 relative mb-8">
           {/* Status Indicator */}
@@ -135,7 +135,7 @@ export function Synthesizer({
           </div>
 
           {/* Title */}
-          <h2 className="text-3xl font-black uppercase tracking-tighter text-[#F4F4F0] mb-2">
+          <h2 className="text-2xl md:text-3xl font-black uppercase tracking-tighter text-[#F4F4F0] mb-2">
             <span className="text-[#BFFF00] mr-4">///</span>
             Synthesizer Dashboard
           </h2>
@@ -166,7 +166,7 @@ export function Synthesizer({
           <h3 className="text-xs font-bold text-[#33FFFF] uppercase tracking-widest mb-4 border-l-2 border-[#33FFFF] pl-3">
             [ 01 ] Final Synthesis
           </h3>
-          <div className="prose prose-invert prose-lg max-w-none text-gray-300">
+          <div className="read-prose prose prose-invert prose-lg max-w-none text-gray-300">
             {isExtractMode && onExtractText ? (
               <ExtractableText
                 text={data.whitepaper_markdown || data.whitepaper || ""}

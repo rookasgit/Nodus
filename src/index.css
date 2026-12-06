@@ -40,6 +40,24 @@ body {
 .markdown-body em {
   font-style: italic;
 }
+.markdown-body h1, .markdown-body h2, .markdown-body h3 {
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.25;
+  margin: 0.25em 0 0.75em;
+}
+.markdown-body h1 { font-size: 1.25em; }
+.markdown-body h2 { font-size: 1.15em; }
+.markdown-body h3 { font-size: 1.05em; }
+
+/* Long-form reading text: proportional type on phones and tablets, where wide monospace slows reading. */
+@media (max-width: 1023px) {
+  .read-prose {
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    letter-spacing: normal;
+  }
+}
+
 .markdown-body blockquote {
   border-left: 2px solid #555;
   padding-left: 1em;
