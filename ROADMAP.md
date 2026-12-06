@@ -18,12 +18,7 @@ and search across session history would complete the persistence story.
 
 ## Medium Priority
 
-**Agent position tracking**
-Personas are locked at session start and don't update their positions 
-as the debate develops. Real intellectual friction involves position 
-changes — partial conviction, doubling down, reframing. Explicit 
-position state per agent across turns would make debates significantly 
-more useful.
+**Agent position tracking** — shipped (stance tracking, convergence check and friction injection; see ARCHITECTURE.md "Stance tracking").
 
 **Side-by-side Shadow Council comparison**
 You can fork a timeline with a Black Swan injection but can't currently 
@@ -58,12 +53,7 @@ S for Shadow Council. Small surface area, high signal of craft.
 Flag a specific agent's response as strong and keep it anchored 
 while regenerating other agents. Currently all-or-nothing.
 
-**Epistemic calibration in Lab mode**
-Personas intentionally hold their positions throughout — that's the 
-point of locked epistemic logics in Council mode. Lab mode is different: 
-it's the audit phase, and surfacing explicit confidence levels on 
-agent claims during Lab would improve the quality of the friction 
-without breaking the persona integrity of Council.
+**Epistemic calibration in Lab mode** — shipped with stance tracking: every reply carries a confidence score, shown prominently in Lab mode.
 
 **Multi-user / collaborative sessions**
 Two people running a War Room against a shared problem in real time.

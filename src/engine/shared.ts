@@ -45,9 +45,20 @@ export interface AgentPartial {
   fullAnalysis: string;
 }
 
+/** An agent's tracked position for one reply (Phase 2). Absent in older sessions. */
+export interface AgentStance {
+  stance: string;
+  /** 0-100: how strongly the agent's evidence and argument support the position. */
+  confidence: number;
+  wouldChangeMindIf: string;
+  /** The agent's own report that its position moved since its previous stance. */
+  changed: boolean;
+}
+
 export interface AgentResult {
   provocation: string;
   fullAnalysis: string;
+  stance?: AgentStance;
 }
 
 // Temperature is ignored by current Gemini models and absent from the Claude

@@ -19,8 +19,10 @@ import { AI_FEATURES, IS_CLAUDE_ARTIFACT, saveFile, safeStorage } from './lib/pl
 import { CloudStore } from './lib/cloudStore';
 import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
 import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode, statementText, stripLegacyOutputContract } from './engine/prompts';
-import { TokenUsage, isQuotaError } from './engine/shared';
-import { runOpeningRound, runIndependentOpening, OpeningMode, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
+import { AgentStance, TokenUsage, isQuotaError } from './engine/shared';
+import { runOpeningRound, runIndependentOpening, OpeningMode, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter, runFrictionTurn } from './engine/debate';
+import { checkConvergence, ConvergenceResult, ConvergenceSettings, DEFAULT_CONVERGENCE_THRESHOLD } from './engine/stance';
+import { ConvergenceStrip, StanceEntry, StanceLine } from './components/StanceTracking';
 import { checkFacts } from './engine/factCheck';
 import { synthesize } from './engine/synthesis';
 import { reviewDraft } from './engine/canvas';
@@ -66,6 +68,12 @@ interface Message {
   /** Token totals when this synthesis finished, kept so the telemetry survives a reload. */
   sessionTokens?: SessionTokens;
   imageUrl?: string;
+  /** Phase 2: the agent's tracked stance for this reply (absent in older sessions). */
+  stance?: AgentStance;
+  /** Phase 2: the convergence check for the round this message closes. */
+  convergence?: ConvergenceState;
+  /** A friction-injection turn (steelmanning the case against the panel's consensus). */
+  isFriction?: boolean;
   rebuttals?: {
     id: string;
     agentId: string;
@@ -100,6 +108,32 @@ interface Conversation {
 const STORAGE_KEY = 'the-council-conversations';
 const SETTINGS_KEY = 'the-council-settings';
 const OPENING_MODE_KEY = 'nodus-opening-mode';
+const CONVERGENCE_KEY = 'nodus-convergence';
+
+/** Stance timeline label for each reply in a question's round: Opening, Debate 1, 2…, Friction. */
+const stanceRoundLabels = (agentMsgs: Message[]) => {
+  let debateRound = 0;
+  return agentMsgs.map((m, k) => {
+    if (m.isDebate && (k === 0 || !agentMsgs[k - 1]?.isDebate)) debateRound++;
+    return m.isFriction ? 'Friction' : m.isDebate ? `Debate ${debateRound}` : 'Opening';
+  });
+};
+
+/** The convergence check stored on the last message of a round. */
+interface ConvergenceState {
+  status: 'checking' | 'done' | 'error';
+  result?: ConvergenceResult;
+  /** The friction turn run for this round, once the user asked for one. */
+  frictionMessageId?: string;
+}
+
+/** Convergence check: on by default (Rokas, 2026-12-06); friction injection is always the user's call. */
+const DEFAULT_CONVERGENCE: ConvergenceSettings = { enabled: true, threshold: DEFAULT_CONVERGENCE_THRESHOLD };
+const readConvergenceSettings = (v: any): ConvergenceSettings | undefined => {
+  if (!v || typeof v !== 'object') return undefined;
+  const threshold = typeof v.threshold === 'number' && v.threshold >= 0 && v.threshold <= 100 ? v.threshold : DEFAULT_CONVERGENCE.threshold;
+  return { enabled: v.enabled !== false, threshold };
+};
 
 export default function App() {
   const [appMode, setAppMode] = useState<'COUNCIL' | 'LAB'>('COUNCIL');
@@ -127,6 +161,10 @@ export default function App() {
   const [isNewsModeEnabled, setIsNewsModeEnabled] = useState(false);
   // Opening round: one call per persona (default) or one combined call.
   const [openingMode, setOpeningMode] = useState<OpeningMode>(() => safeStorage.getItem(OPENING_MODE_KEY) === 'quick' ? 'quick' : 'independent');
+  // Convergence check after each round (one quick-tier call); see runConvergence.
+  const [convergenceSettings, setConvergenceSettings] = useState<ConvergenceSettings>(() => {
+    try { return readConvergenceSettings(JSON.parse(safeStorage.getItem(CONVERGENCE_KEY) || 'null')) || DEFAULT_CONVERGENCE; } catch { return DEFAULT_CONVERGENCE; }
+  });
   // Claude build: web search works only when the viewer has connected Exa.
   const [webSearchReady, setWebSearchReady] = useState(!IS_CLAUDE_ARTIFACT);
   useEffect(() => {
@@ -353,17 +391,22 @@ export default function App() {
 
   useEffect(() => {
     // Claude build: browser storage may not persist in the artifact frame
-    if (CloudStore.enabled && !safeStorage.getItem(OPENING_MODE_KEY)) {
-      CloudStore.loadPrefs().then(p => { if (p?.openingMode === 'quick') setOpeningMode('quick'); });
+    if (CloudStore.enabled && (!safeStorage.getItem(OPENING_MODE_KEY) || !safeStorage.getItem(CONVERGENCE_KEY))) {
+      CloudStore.loadPrefs().then(p => {
+        if (!safeStorage.getItem(OPENING_MODE_KEY) && p?.openingMode === 'quick') setOpeningMode('quick');
+        const conv = readConvergenceSettings(p?.convergence);
+        if (!safeStorage.getItem(CONVERGENCE_KEY) && conv) setConvergenceSettings(conv);
+      });
     }
   }, []);
 
-  const isFirstOpeningMode = useRef(true);
+  const isFirstPrefs = useRef(true);
   useEffect(() => {
-    if (isFirstOpeningMode.current) { isFirstOpeningMode.current = false; return; }
+    if (isFirstPrefs.current) { isFirstPrefs.current = false; return; }
     safeStorage.setItem(OPENING_MODE_KEY, openingMode);
-    CloudStore.savePrefs({ openingMode });
-  }, [openingMode]);
+    safeStorage.setItem(CONVERGENCE_KEY, JSON.stringify(convergenceSettings));
+    CloudStore.savePrefs({ openingMode, convergence: convergenceSettings });
+  }, [openingMode, convergenceSettings]);
 
   // Save settings to local storage
   useEffect(() => {
@@ -1660,6 +1703,96 @@ const generateArtifactHTML = (conversation: any) => {
     setIsSuggesting(false);
   };
 
+  /**
+   * Convergence check (Phase 2): after a round, one quick-tier call compares the
+   * agents' stances. The result sits on the round's last message and shows as a
+   * strip under the round; friction injection waits for the user (handleInjectFriction).
+   * Runs in the background so the Debate and Synthesize buttons are not held up.
+   */
+  const runConvergence = async (targetId: string, holderId: string | undefined, question: string, stances: { agentId: string; name: string; stance: AgentStance }[]) => {
+    if (!convergenceSettings.enabled || !holderId || stances.length < 2) return;
+    const setState = (convergence: ConvergenceState) => updateConv(targetId, c => ({
+      ...c,
+      messages: c.messages.map(m => m.id === holderId ? { ...m, convergence } : m)
+    }));
+    setState({ status: 'checking' });
+    try {
+      const result = await checkConvergence({ question, stances }, getAI(), { onUsage: addAgentUsage });
+      setState({ status: 'done', result });
+    } catch (error: any) {
+      console.error('Convergence check failed:', error);
+      if (isQuotaError(error)) setShowQuotaError(true);
+      setState({ status: 'error' });
+    }
+  };
+
+  /** The round (user message and the replies after it) that contains message `id`. */
+  const roundOf = (id: string) => {
+    const idx = messages.findIndex(m => m.id === id);
+    let start = idx;
+    while (start >= 0 && messages[start].roleId !== 'user') start--;
+    let end = idx + 1;
+    while (end < messages.length && messages[end].roleId !== 'user') end++;
+    return { userMsg: messages[start] as Message | undefined, agentMsgs: messages.slice(start + 1, end).filter(m => m.roleId !== 'synthesizer') };
+  };
+
+  /** Each agent's latest tracked stance among `msgs`. */
+  const latestStances = (msgs: Message[]) => {
+    const latest: Record<string, AgentStance> = {};
+    msgs.forEach(m => { if (m.stance && !m.isTyping) latest[m.roleId] = m.stance; });
+    return latest;
+  };
+
+  /**
+   * Friction injection: the minority voice (lowest mean agreement in the convergence
+   * check) argues the strongest case against the panel's consensus. Only on request.
+   */
+  const handleInjectFriction = async (holderId: string) => {
+    if (!currentId || isProcessing) return;
+    const sessionId = currentId;
+    const holder = messages.find(m => m.id === holderId);
+    const result = holder?.convergence?.result;
+    if (!holder || !result || holder.convergence?.frictionMessageId) return;
+    const { userMsg, agentMsgs } = roundOf(holderId);
+    if (!userMsg) return;
+    const speaking = agentMsgs.map(m => m.roleId).filter(id => activeAgentIds.includes(id));
+    const agentId = result.minorityId && speaking.includes(result.minorityId) ? result.minorityId : speaking[0];
+    if (!agentId) return;
+
+    setIsProcessing(true);
+    const frictionId = uuidv4();
+    updateConv(sessionId, c => ({
+      ...c,
+      messages: [
+        ...c.messages.map(m => m.id === holderId ? { ...m, convergence: { ...m.convergence!, frictionMessageId: frictionId } } : m),
+        { id: frictionId, roleId: agentId, text: '', isTyping: true, isFriction: true },
+      ]
+    }));
+    const setCard = (patch: Partial<Message>) => updateConv(sessionId, c => ({
+      ...c,
+      messages: c.messages.map(m => m.id === frictionId ? { ...m, ...patch } : m)
+    }));
+    try {
+      const { provocation, fullAnalysis, stance } = await runFrictionTurn({
+        agent: { ...resolveAgent(agentId, activeSettings, appMode), id: agentId },
+        debateRules: getDebateRulesStr(currentConv, appMode),
+        problem: userMsg.text,
+        consensus: result.consensus || "the position most of the panel shares",
+        council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: statementText(m.text, m.fullAnalysis) })),
+        previousStance: latestStances(agentMsgs)[agentId],
+      }, getAI(), {
+        onPartial: (p) => setCard({ text: p.text, fullAnalysis: p.fullAnalysis }),
+        onUsage: addAgentUsage,
+      });
+      setCard({ text: provocation || fullAnalysis, fullAnalysis, stance, isTyping: false });
+    } catch (error: any) {
+      console.error('Friction turn failed:', error);
+      if (isQuotaError(error)) setShowQuotaError(true);
+      setCard({ text: '[Analysis Failed]', fullAnalysis: undefined, isTyping: false });
+    }
+    setIsProcessing(false);
+  };
+
   const handleSend = async (text: string, attachments: Attachment[] = [], overrideId?: string, systemInjection?: string) => {
     const targetId = overrideId || currentId;
     if ((!text.trim() && attachments.length === 0) || isProcessing || !targetId || messages.some(m => m.isTyping)) return;
@@ -1744,6 +1877,10 @@ const generateArtifactHTML = (conversation: any) => {
       systemInjection,
     };
 
+    const nameOfAgent = (roleId: string) => speakerName(roleId, activeSettings, appMode);
+    const roundStances: { agentId: string; name: string; stance: AgentStance }[] = [];
+    const lastCardId = agentMessages[agentMessages.length - 1]?.id;
+
     if (independent) {
       // One call per persona; each card streams, finishes or fails on its own.
       const cardId = (roleId: string) => agentMessages.find(am => am.roleId === roleId)?.id;
@@ -1754,9 +1891,10 @@ const generateArtifactHTML = (conversation: any) => {
       await runIndependentOpening(openingInput, getAI(), {
         onAgentStart: (roleId) => updateCard(roleId, { isWaiting: false }),
         onAgentText: (roleId, p) => updateCard(roleId, { text: p.text, fullAnalysis: p.fullAnalysis }),
-        onAgentDone: (roleId, { provocation, fullAnalysis }) => updateCard(roleId, {
-          text: provocation || fullAnalysis, fullAnalysis, isTyping: false, isWaiting: false,
-        }),
+        onAgentDone: (roleId, { provocation, fullAnalysis, stance }) => {
+          if (stance) roundStances.push({ agentId: roleId, name: nameOfAgent(roleId), stance });
+          updateCard(roleId, { text: provocation || fullAnalysis, fullAnalysis, stance, isTyping: false, isWaiting: false });
+        },
         onAgentError: (roleId, error) => {
           if (isQuotaError(error)) setShowQuotaError(true);
           updateCard(roleId, { text: isQuotaError(error) ? '[Connection lost]' : '[Analysis Failed]', fullAnalysis: undefined, isTyping: false, isWaiting: false });
@@ -1764,6 +1902,7 @@ const generateArtifactHTML = (conversation: any) => {
         onUsage: addAgentUsage,
       });
       setIsProcessing(false);
+      runConvergence(targetId, lastCardId, text, agentsToRun.flatMap(a => roundStances.filter(s => s.agentId === a.id)));
       return;
     }
 
@@ -1781,12 +1920,18 @@ const generateArtifactHTML = (conversation: any) => {
               ...msg,
               text: response.provocation || response.full_analysis,
               fullAnalysis: response.full_analysis,
+              stance: response.stance,
               isTyping: false
             };
           }
           return msg;
         })
       }));
+      agentsToRun.forEach(a => {
+        const stance = result.responses.find(r => r.agentId === a.id)?.stance;
+        if (stance) roundStances.push({ agentId: a.id, name: nameOfAgent(a.id), stance });
+      });
+      runConvergence(targetId, lastCardId, text, roundStances);
     } else if (result.status === 'invalid') {
       // Fallback: Mark all as failed
       updateConv(targetId, c => ({
@@ -1897,6 +2042,17 @@ const generateArtifactHTML = (conversation: any) => {
     return { userMsg: messages[start] as Message | undefined, agentMessages: messages.slice(start + 1, end), roundMessages: messages.slice(Math.max(start, 0), end) };
   };
 
+  /** The round's latest stance per agent and its latest convergence pairs, for the synthesizer. */
+  const synthesisStances = (agentMessages: Message[]) => {
+    const latest = latestStances(agentMessages);
+    const order = [...new Set(agentMessages.map(m => m.roleId))].filter(id => latest[id]);
+    const lastCheck = [...agentMessages].reverse().find(m => m.convergence?.result)?.convergence?.result;
+    return {
+      stances: order.map(id => ({ name: speakerName(id, activeSettings, appMode), stance: latest[id] })),
+      agreementPairs: lastCheck?.pairs,
+    };
+  };
+
   // Streams a synthesis into message `synthId`; new syntheses, retries and corrections all use it.
   const runSynthesis = async (synthId: string, mode: SynthesisMode, round: ReturnType<typeof getSynthesisRound>, corrections?: { feedback: string; previousFacts: any[] }) => {
     if (!currentId) throw new Error('No session');
@@ -1911,6 +2067,7 @@ const generateArtifactHTML = (conversation: any) => {
       synthAgent: getActiveAgent('synthesizer', activeSettings, appMode),
       roundMessages: round.roundMessages,
       corrections,
+      ...synthesisStances(round.agentMessages),
     }, getAI(), {
       onFactCheckSources: (sources) => updateConv(sessionId, c => ({
         ...c,
@@ -2002,7 +2159,7 @@ const generateArtifactHTML = (conversation: any) => {
         // Context: everything before the prompt
         const contextMessages = previousMessages.filter(m => m.id !== lastUserMsg.id);
 
-        const { provocation, fullAnalysis } = await retryAgent({
+        const { provocation, fullAnalysis, stance } = await retryAgent({
           agent,
           debateRules: getDebateRulesStr(currentConv, currentConv?.mode),
           topic: lastUserMsg.text,
@@ -2023,7 +2180,7 @@ const generateArtifactHTML = (conversation: any) => {
         updateConv(currentId, c => ({
           ...c,
           messages: c.messages.map(msg =>
-            msg.id === messageId ? { ...msg, isTyping: false, text: provocation, fullAnalysis } : msg
+            msg.id === messageId ? { ...msg, isTyping: false, text: provocation, fullAnalysis, stance } : msg
           )
         }));
 
@@ -2144,7 +2301,7 @@ const generateArtifactHTML = (conversation: any) => {
         if (role?.parameter) parameterName = role.parameter.name;
       }
 
-      const { provocation, fullAnalysis, fullText } = await rewriteForParameter({ agent, originalResponse, parameterName, newValue }, getAI(), {
+      const { provocation, fullAnalysis, fullText, stance } = await rewriteForParameter({ agent, originalResponse, parameterName, newValue }, getAI(), {
         onPartial: (p) => updateConv(currentId, c => ({
           ...c,
           messages: c.messages.map(msg =>
@@ -2160,6 +2317,7 @@ const generateArtifactHTML = (conversation: any) => {
             ...msg,
             text: provocation || fullText,
             fullAnalysis: fullAnalysis,
+            stance: stance || msg.stance,
             isTyping: false
           } : msg
         )
@@ -2463,12 +2621,16 @@ const generateArtifactHTML = (conversation: any) => {
       messages: [...c.messages, ...newMessages]
     }));
 
+    const debateStances: Record<string, AgentStance> = {};
+    const sessionId = currentId;
+
     // Launch parallel debate generation
     await runDebateRound({
       agents: sortedParticipatingAgents.map(roleId => ({ ...resolveAgent(roleId, activeSettings, appMode), id: roleId })),
       debateRules: getDebateRulesStr(currentConv, appMode),
       problem: userMsg.text,
       council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: statementText(m.text, m.fullAnalysis) })),
+      previousStances: latestStances(agentMsgs),
     }, getAI(), {
       onAgentText: (roleId, p) => updateConv(currentId, c => ({
         ...c,
@@ -2476,12 +2638,15 @@ const generateArtifactHTML = (conversation: any) => {
           msg.id === debateRoundIds[roleId] ? { ...msg, text: p.text, fullAnalysis: p.fullAnalysis } : msg
         )
       })),
-      onAgentDone: (roleId, { provocation, fullAnalysis }) => updateConv(currentId, c => ({
-        ...c,
-        messages: c.messages.map(msg =>
-          msg.id === debateRoundIds[roleId] ? { ...msg, isTyping: false, text: provocation, fullAnalysis } : msg
-        )
-      })),
+      onAgentDone: (roleId, { provocation, fullAnalysis, stance }) => {
+        if (stance) debateStances[roleId] = stance;
+        updateConv(currentId, c => ({
+          ...c,
+          messages: c.messages.map(msg =>
+            msg.id === debateRoundIds[roleId] ? { ...msg, isTyping: false, text: provocation, fullAnalysis, stance } : msg
+          )
+        }));
+      },
       onAgentError: (roleId, error) => {
         console.error(`Error debating for ${roleId}:`, error);
         if (isQuotaError(error)) {
@@ -2497,6 +2662,8 @@ const generateArtifactHTML = (conversation: any) => {
     });
 
     setIsProcessing(false);
+    runConvergence(sessionId, newMessages[newMessages.length - 1]?.id, userMsg.text,
+      sortedParticipatingAgents.filter(id => debateStances[id]).map(id => ({ agentId: id, name: speakerName(id, activeSettings, appMode), stance: debateStances[id] })));
   };
 
   const handleModeChange = (mode: 'COUNCIL' | 'LAB') => {
@@ -3131,9 +3298,24 @@ const generateArtifactHTML = (conversation: any) => {
                         {group.agentMsgs.map((msg, index) => {
                           // Check if this is the start of a debate block
                           const isFirstDebateMsg = msg.isDebate && (index === 0 || !group.agentMsgs[index - 1]?.isDebate);
+                          const isLastGroup = i === groupedMessages.length - 1;
+                          const labels = stanceRoundLabels(group.agentMsgs);
+                          const stanceHistory: StanceEntry[] = group.agentMsgs
+                            .slice(0, index + 1)
+                            .map((m, j) => ({ m, label: labels[j] }))
+                            .filter(({ m }) => m.roleId === msg.roleId && m.stance && !m.isTyping)
+                            .map(({ m, label }) => ({ label, stance: m.stance! }));
+                          const cardColor = resolveAgent(msg.roleId, activeSettings, appMode).color || '#a1a1aa';
                           
                           return (
                             <React.Fragment key={msg.id}>
+                              {msg.isFriction && (
+                                <div className="col-span-full flex items-center gap-4 py-6">
+                                  <div className="h-px bg-[#E03C31]/40 flex-1"></div>
+                                  <div className="text-[#E03C31] font-mono text-xs tracking-widest uppercase">Friction Injection</div>
+                                  <div className="h-px bg-[#E03C31]/40 flex-1"></div>
+                                </div>
+                              )}
                               {isFirstDebateMsg && (
                                 <motion.div 
                                   initial={{ opacity: 0, y: 20 }}
@@ -3171,7 +3353,19 @@ const generateArtifactHTML = (conversation: any) => {
                                 isExtractMode={isExtractMode}
                                 onExtractText={handleExtractTextToCanvas}
                                 onExtractToBuffer={handleExtractToBuffer}
+                                stanceSlot={msg.stance ? <StanceLine stance={msg.stance} history={stanceHistory} color={cardColor} isLab={appMode === 'LAB'} /> : undefined}
                               />
+                              {msg.convergence && (
+                                <ConvergenceStrip
+                                  status={msg.convergence.status}
+                                  result={msg.convergence.result}
+                                  threshold={convergenceSettings.threshold}
+                                  nameOf={(id) => speakerName(id, activeSettings, appMode)}
+                                  frictionDone={!!msg.convergence.frictionMessageId}
+                                  onInjectFriction={isLastGroup && !group.synthMsg ? () => handleInjectFriction(msg.id) : undefined}
+                                  disabled={isProcessing}
+                                />
+                              )}
                             </React.Fragment>
                           );
                         })}
@@ -3618,6 +3812,8 @@ const generateArtifactHTML = (conversation: any) => {
         appMode={appMode}
         openingMode={openingMode}
         onOpeningModeChange={setOpeningMode}
+        convergence={convergenceSettings}
+        onConvergenceChange={setConvergenceSettings}
       />
 
       <CustomAgentModal

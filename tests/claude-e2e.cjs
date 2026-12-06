@@ -19,15 +19,22 @@ const fakeRuntime = () => {
   const allText = (input) => typeof input === 'string' ? input : input.map(t => t.content).join('\n');
   const sample = async (input, opts = {}) => {
     const text = allText(input);
-    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>'), combined: text.includes('<agent id="'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
+    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>') && !text.includes('<positions>') && !text.includes('<consensus>'), combined: text.includes('<agent id="'), convergence: text.includes('<positions>'), friction: text.includes('<consensus>'), stances: text.includes('<stances>'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
     let answer;
     if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
     const ids = [...text.matchAll(/<agent id="([^"]+)"/g)].map(m => m[1]);
-    if (text.includes('<question>')) {
+    if (text.includes('<positions>')) {
+      // Convergence check: forced agreement between every pair, except the last agent agrees less.
+      const names = [...text.matchAll(/^(.+?) \(confidence \d+\): /gm)].map(m => m[1]);
+      const pairs = []; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) pairs.push({ agent1: names[i], agent2: names[j], agreement: j === names.length - 1 ? 70 : 95 });
+      answer = JSON.stringify({ pairs, consensus: 'A four-day week works for a small studio.' });
+    } else if (text.includes('<consensus>')) {
+      answer = JSON.stringify({ provocation: 'Friction: the consensus ignores client hours.', full_analysis: 'The minority case.', stance: 'Client hours break it', confidence: 45, would_change_mind_if: 'Client data', stance_changed_from_previous: true });
+    } else if (text.includes('<question>')) {
       // Independent opening: one call per persona.
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
       window.__openN = (window.__openN || 0) + 1;
-      answer = JSON.stringify({ provocation: `Provocation from agent ${window.__openN}.`, full_analysis: `Full analysis ${window.__openN}. Point A. Point B.` });
+      answer = JSON.stringify({ provocation: `Provocation from agent ${window.__openN}.`, full_analysis: `Full analysis ${window.__openN}. Point A. Point B.`, stance: `Stance ${window.__openN}`, confidence: 60 + window.__openN, would_change_mind_if: `Evidence ${window.__openN}`, stance_changed_from_previous: false });
     } else if (ids.length && text.includes('"responses"')) {
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
       answer = JSON.stringify({ responses: ids.map((id, i) => ({ agentId: id, provocation: `Provocation from agent ${i + 1}.`, full_analysis: `Full analysis ${i + 1}. Point A. Point B.` })) });
@@ -113,6 +120,22 @@ const fakeRuntime = () => {
   check('News Mode searched Exa with the topic', searches.some(x => x.server === 'Exa' && x.tool === 'web_search_exa' && /four-day week/.test(x.input.query) && x.input.numResults), JSON.stringify(searches[0]));
   check('live web results reached the debate prompt', calls.some(c => c.liveCtx));
 
+  // Phase 2: stances on cards, convergence check after the round, friction on request
+  check('stance line on every card', await page.locator('[data-testid="stance-line"]').count() === 6);
+  await page.locator('[data-testid="convergence-strip"][data-converging="true"]').waitFor({ timeout: 30000 });
+  const convCalls = calls.filter(c => c.convergence);
+  check('convergence: one quick-tier (Haiku) call after the round', convCalls.length === 1 && convCalls[0].model === 'claude-haiku-5-5', convCalls.map(c => c.model));
+  check('convergence: no friction turn without the user', !calls.some(c => c.friction));
+  const strip = await page.locator('[data-testid="convergence-strip"]').textContent();
+  check('convergence strip shows agreement, threshold and consensus', /Panel agreement\s*\d+%/.test(strip) && /threshold 70%/.test(strip) && strip.includes('A four-day week works'), strip.replace(/\s+/g, ' ').slice(0, 200));
+  await page.getByRole('button', { name: /Inject friction/ }).click();
+  await page.waitForFunction(() => document.body.textContent.includes('Friction: the consensus ignores client hours.'), null, { timeout: 30000 });
+  check('friction: one call, card under a Friction Injection divider', calls.filter(c => c.friction).length === 1 && await page.getByText('Friction Injection').count() === 1);
+  check('friction: button gone once used', await page.getByRole('button', { name: /Inject friction/ }).count() === 0 && (await page.locator('[data-testid="convergence-strip"]').textContent()).includes('Friction injected'));
+  await page.locator('[data-testid="stance-line"]').last().getByRole('button', { name: /Track/ }).click();
+  const timeline = await page.locator('[data-testid="stance-timeline"]').last().textContent();
+  check('stance timeline: opening then friction for the minority agent', /Opening.*Stance \d.*Friction.*Client hours break it/.test(timeline), timeline);
+
 
 
   // Synthesize
@@ -123,6 +146,7 @@ const fakeRuntime = () => {
   check('synth asked for Opus 5.5 at high effort', calls.some(c => c.model === 'claude-opus-5-5' && c.tier === 'complex' && c.effort === 'high'), calls.map(c => c.model).join(','));
   check('fact-check got the web_search tool', calls.some(c => c.hasTools));
   check('JSON format instruction appended', calls.some(c => c.wantsJson));
+  check('synthesis received the tracked stances', calls.some(c => c.stances && c.model === 'claude-opus-5-5'));
   const telemetry = await page.evaluate(() => document.body.textContent);
   console.log('telemetry snippet:', (telemetry.match(/SYSTEM TELEMETRY[\s\S]{0,400}/) || ['none'])[0].replace(/\s+/g, ' '));
   check('telemetry names the model that answered', /MODELS THAT ANSWERED/.test(telemetry) && /Claude Sonnet 5\.5/.test(telemetry));
@@ -176,6 +200,7 @@ const fakeRuntime = () => {
   check('session saved to per-user db', sessionDocs.length >= 1, sessionDocs);
   check('settings saved to db', DB.has('data/users/viewer-1/settings'));
   check('opening mode saved to db', JSON.stringify(DB.get('data/users/viewer-1/prefs') || {}).includes('quick'));
+  check('convergence settings saved to db', JSON.stringify(DB.get('data/users/viewer-1/prefs') || {}).includes('"convergence":{"enabled":true,"threshold":70}'));
   check('no page errors', errs.length === 0, errs.slice(0, 5));
   await ctx.close();
 
@@ -187,6 +212,7 @@ const fakeRuntime = () => {
   check('session restored from db in a fresh browser', restored);
   await second.page.waitForTimeout(500);
   const restoredText = await second.page.evaluate(() => document.body.textContent);
+  check('stances and the convergence check survive a reload', await second.page.locator('[data-testid="stance-line"]').count() >= 7 && await second.page.locator('[data-testid="convergence-strip"]').count() >= 1);
   check('telemetry survives a reload (snapshot on the synthesis)', /TOTAL SESSION USAGE:\s*[1-9]\d*\s*TOKENS/.test(restoredText));
   check('without Exa: fact checks say they ran without web search', /checked against the model's own knowledge|Checked without web search/.test(restoredText));
   check('without Exa: News Mode shows CONNECT EXA', (await second.page.getByText('NEWS MODE: CONNECT EXA').count()) === 1);

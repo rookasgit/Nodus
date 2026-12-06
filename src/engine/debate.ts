@@ -5,13 +5,14 @@ import { withRetry } from '../lib/gemini';
 import { parseAgentResponse } from '../lib/streamExtractor';
 import { resilientJSONParse } from '../utils/jsonParser';
 import { MODEL_IDS } from '../models';
+import { parseStance, stanceFromObject } from './stance';
 import {
-  AIClient, AgentPartial, AgentResult, EngineAgent, EngineAttachment, EngineMessage, NameOf, TokenUsage,
+  AIClient, AgentPartial, AgentResult, AgentStance, EngineAgent, EngineAttachment, EngineMessage, NameOf, TokenUsage,
   agentPartial, buildUserContentsWithAttachments, getAgentGenerationConfig, isQuotaError, readStream,
 } from './shared';
 import {
   AGENT_JSON_DIRECTIVE, PERSONA_DISCIPLINE, agentResponseSchema, buildAgentRetryPrompt, buildCouncilContext, buildDebatePrompt,
-  buildDeepDivePrompt, buildEffectiveUserPrompt, buildOpeningAgentPrompt, buildOpeningHistory, buildOpeningTranscript, buildOrchestratorPrompt,
+  buildDeepDivePrompt, buildFrictionPrompt, formatPreviousStance, buildEffectiveUserPrompt, buildOpeningAgentPrompt, buildOpeningHistory, buildOpeningTranscript, buildOrchestratorPrompt,
   buildOrchestratorSystemInstruction, buildParameterRewritePrompt, buildRebuttalPrompt, buildRoster, formatTranscript,
   orchestratorResponseSchema,
 } from './prompts';
@@ -46,6 +47,8 @@ export interface OpeningResponse {
   agentId: string;
   provocation?: string;
   full_analysis?: string;
+  /** Read from the reply's stance keys, when it has them. */
+  stance?: AgentStance;
 }
 
 export type OpeningRoundResult =
@@ -114,7 +117,7 @@ export async function runOpeningRound(
 
       const parsed = resilientJSONParse(fullText);
       if (parsed && parsed.responses && Array.isArray(parsed.responses)) {
-        return { status: 'ok', responses: parsed.responses };
+        return { status: 'ok', responses: parsed.responses.map((r: any) => ({ ...r, stance: stanceFromObject(r) })) };
       }
       console.error(`Failed to parse master response (Attempt ${attempts}):`, fullText);
       if (attempts >= 3) return { status: 'invalid' };
@@ -166,7 +169,7 @@ export async function runIndependentOpening(input: OpeningRoundInput, ai: AIClie
         },
         onUsage: cb.onUsage,
       });
-      const result = parseAgentResponse(fullText);
+      const result = parseAgentReply(fullText);
       if (!result.provocation.trim() && !result.fullAnalysis.trim()) throw new Error('Empty response');
       cb.onAgentDone?.(agent.id, result);
     } catch (error: any) {
@@ -180,7 +183,10 @@ export async function runIndependentOpening(input: OpeningRoundInput, ai: AIClie
 // Single-agent JSON replies
 // ---------------------------------------------------------------------------
 
-/** Streams one agent's `{provocation, full_analysis}` reply. */
+/** Argument text plus the stance keys, from one agent's raw JSON reply. */
+export const parseAgentReply = (fullText: string): AgentResult => ({ ...parseAgentResponse(fullText), stance: parseStance(fullText) });
+
+/** Streams one agent's `{provocation, full_analysis, ...stance keys}` reply. */
 async function streamAgentReply(
   ai: AIClient,
   payload: { model: string; contents: any; config: any },
@@ -234,7 +240,7 @@ export async function retryAgent(
   cb: { onPartial?: (p: AgentPartial) => void; onUsage?: (usage: TokenUsage) => void } = {},
 ): Promise<AgentResult> {
   const fullText = await streamAgentReply(ai, buildAgentRetryPayload(input), cb);
-  return parseAgentResponse(fullText);
+  return parseAgentReply(fullText);
 }
 
 // --- Slider rewrite ---
@@ -270,7 +276,7 @@ export async function rewriteForParameter(
   if (!fullText) {
     throw new Error('No response generated');
   }
-  return { ...parseAgentResponse(fullText), fullText };
+  return { ...parseAgentReply(fullText), fullText };
 }
 
 // --- Deep dive ---
@@ -298,7 +304,7 @@ export async function deepDive(
   cb: { onPartial?: (p: AgentPartial) => void; onUsage?: (usage: TokenUsage) => void } = {},
 ): Promise<AgentResult> {
   const fullText = await streamAgentReply(ai, buildDeepDivePayload(input), cb);
-  return parseAgentResponse(fullText);
+  return parseAgentReply(fullText);
 }
 
 // ---------------------------------------------------------------------------
@@ -345,11 +351,13 @@ export interface DebateRoundInput {
   problem: string;
   /** The round's replies so far, with speaker names. */
   council: { name: string; text: string }[];
+  /** Each agent's latest tracked stance, by agent id (sessions from before Phase 2 have none). */
+  previousStances?: Record<string, AgentStance | undefined>;
 }
 
-export const buildDebatePayload = (agent: EngineAgent, debateRules: string, problem: string, councilContext: string) => ({
+export const buildDebatePayload = (agent: EngineAgent, debateRules: string, problem: string, councilContext: string, previousStance?: AgentStance) => ({
   model: agent.model || MODEL_IDS.BALANCED,
-  contents: buildDebatePrompt(debateRules, agent.name, problem, councilContext),
+  contents: buildDebatePrompt(debateRules, agent.name, problem, councilContext, formatPreviousStance(previousStance)),
   config: {
     systemInstruction: agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
     ...getAgentGenerationConfig(0.8), // Slightly higher for more spirited debate
@@ -371,11 +379,48 @@ export async function runDebateRound(
   const councilContext = buildCouncilContext(input.council);
   await Promise.all(input.agents.map(async (agent) => {
     try {
-      const payload = buildDebatePayload(agent, input.debateRules, input.problem, councilContext);
+      const payload = buildDebatePayload(agent, input.debateRules, input.problem, councilContext, input.previousStances?.[agent.id]);
       const fullText = await streamAgentReply(ai, payload, { onPartial: (p) => cb.onAgentText?.(agent.id, p) });
-      cb.onAgentDone?.(agent.id, parseAgentResponse(fullText));
+      cb.onAgentDone?.(agent.id, parseAgentReply(fullText));
     } catch (error: any) {
       cb.onAgentError?.(agent.id, error);
     }
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Friction injection: after the convergence check finds the panel agreeing,
+// one agent (the minority voice) argues the strongest case against the
+// consensus. Runs only when the user asks for it.
+// ---------------------------------------------------------------------------
+
+export interface FrictionInput {
+  agent: EngineAgent;
+  debateRules: string;
+  problem: string;
+  consensus: string;
+  council: { name: string; text: string }[];
+  previousStance?: AgentStance;
+}
+
+export const buildFrictionPayload = (input: FrictionInput) => ({
+  model: input.agent.model || MODEL_IDS.BALANCED,
+  contents: buildFrictionPrompt(input.debateRules, input.agent.name, input.problem, input.consensus, buildCouncilContext(input.council), formatPreviousStance(input.previousStance)),
+  config: {
+    systemInstruction: input.agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
+    ...getAgentGenerationConfig(0.8),
+    responseMimeType: "application/json",
+    responseSchema: agentResponseSchema()
+  },
+});
+
+export async function runFrictionTurn(
+  input: FrictionInput,
+  ai: AIClient,
+  cb: { onPartial?: (p: AgentPartial) => void; onUsage?: (usage: TokenUsage) => void } = {},
+): Promise<AgentResult> {
+  const fullText = await streamAgentReply(ai, buildFrictionPayload(input), cb);
+  const result = parseAgentReply(fullText);
+  if (!result.provocation.trim() && !result.fullAnalysis.trim()) throw new Error('Empty response');
+  return result;
 }
