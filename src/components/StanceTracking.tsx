@@ -90,10 +90,14 @@ interface ConvergenceStripProps {
   /** A friction turn already ran for this round. */
   frictionDone?: boolean;
   disabled?: boolean;
+  /** Why a check failed (saved with the session). */
+  error?: string;
+  /** Run a failed check again (one call). */
+  onRetry?: () => void;
 }
 
 /** Under a round: the panel's measured agreement against the threshold, and the friction button. */
-export const ConvergenceStrip: React.FC<ConvergenceStripProps> = ({ status, result, threshold, nameOf, onInjectFriction, frictionDone, disabled }) => {
+export const ConvergenceStrip: React.FC<ConvergenceStripProps> = ({ status, result, threshold, nameOf, onInjectFriction, frictionDone, disabled, error, onRetry }) => {
   if (status === 'checking') {
     return (
       <div className="col-span-full font-mono text-[10px] uppercase tracking-widest text-zinc-500 animate-pulse py-2" data-testid="convergence-strip">
@@ -103,8 +107,13 @@ export const ConvergenceStrip: React.FC<ConvergenceStripProps> = ({ status, resu
   }
   if (status === 'error' || !result) {
     return (
-      <div className="col-span-full font-mono text-[10px] uppercase tracking-widest text-zinc-600 py-2" data-testid="convergence-strip">
-        Panel agreement: check failed
+      <div className="col-span-full font-mono py-2 flex flex-wrap items-center gap-3" data-testid="convergence-strip" data-failed="true">
+        <span className="text-[10px] uppercase tracking-widest text-zinc-600" title={error || undefined}>Panel agreement: check failed</span>
+        {onRetry && (
+          <button onClick={onRetry} disabled={disabled} className="text-[10px] uppercase tracking-widest text-zinc-500 hover:text-[#F4F4F0] disabled:opacity-40 transition-colors">
+            [ Retry ]
+          </button>
+        )}
       </div>
     );
   }

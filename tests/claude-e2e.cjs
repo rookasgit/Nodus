@@ -23,7 +23,9 @@ const fakeRuntime = () => {
     let answer;
     if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
     const ids = [...text.matchAll(/<agent id="([^"]+)"/g)].map(m => m[1]);
-    if (text.includes('<positions>')) {
+    if (text.includes('<positions>') && (window.__convN = (window.__convN || 0) + 1) === 2) {
+      answer = 'Sorry, I cannot compare these.'; // second check fails: exercises the saved error and Retry
+    } else if (text.includes('<positions>')) {
       // Convergence check: forced agreement between every pair, except the last agent agrees less.
       const names = [...text.matchAll(/^(.+?) \(confidence \d+\): /gm)].map(m => m[1]);
       const pairs = []; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) pairs.push({ agent1: names[i], agent2: names[j], agreement: j === names.length - 1 ? 70 : 95 });
@@ -37,7 +39,7 @@ const fakeRuntime = () => {
       answer = JSON.stringify({ provocation: `Provocation from agent ${window.__openN}.`, full_analysis: `Full analysis ${window.__openN}. Point A. Point B.`, stance: `Stance ${window.__openN}`, confidence: 60 + window.__openN, would_change_mind_if: `Evidence ${window.__openN}`, stance_changed_from_previous: false });
     } else if (ids.length && text.includes('"responses"')) {
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
-      answer = JSON.stringify({ responses: ids.map((id, i) => ({ agentId: id, provocation: `Provocation from agent ${i + 1}.`, full_analysis: `Full analysis ${i + 1}. Point A. Point B.` })) });
+      answer = JSON.stringify({ responses: ids.map((id, i) => ({ agentId: id, provocation: `Provocation from agent ${i + 1}.`, full_analysis: `Full analysis ${i + 1}. Point A. Point B.`, stance: `Quick stance ${i + 1}`, confidence: 50 + i, would_change_mind_if: 'X', stance_changed_from_previous: false })) });
     } else if (text.includes('heatmap_data')) {
       const names = ((text.match(/analytical operatives: ([^\n]+)/) || [])[1] || 'A, B').split(',').map(s => s.trim()).filter(Boolean).slice(0, 6);
       const pairs = []; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) pairs.push({ agent1: names[i], agent2: names[j], score: ((i + j) % 3 - 1) * 0.6 });
@@ -187,6 +189,13 @@ const fakeRuntime = () => {
   await page.waitForFunction(() => document.body.textContent.includes('Provocation from agent 1.') && !document.body.textContent.includes('WAITING'), null, { timeout: 60000 });
   const quickCalls = calls.slice(beforeQuick).filter(c => c.opening || c.combined);
   check('quick opening: one combined call', quickCalls.length === 1 && quickCalls[0].combined, quickCalls.length);
+  const failedStrip = page.locator('[data-testid="convergence-strip"][data-failed="true"]');
+  await failedStrip.waitFor({ timeout: 30000 });
+  check('convergence failure: reason kept on the strip', /reply was not JSON/.test(await failedStrip.locator('span').getAttribute('title') || ''));
+  const beforeRetry = calls.filter(c => c.convergence).length;
+  await failedStrip.getByRole('button', { name: /Retry/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="convergence-strip"][data-converging]').length === 2, null, { timeout: 30000 });
+  check('convergence retry: one more call, the strip recovers', calls.filter(c => c.convergence).length === beforeRetry + 1);
 
   // Export via downloads capability
   const exportBtn = page.getByRole('button', { name: 'Full .MD' });
@@ -201,7 +210,9 @@ const fakeRuntime = () => {
   check('settings saved to db', DB.has('data/users/viewer-1/settings'));
   check('opening mode saved to db', JSON.stringify(DB.get('data/users/viewer-1/prefs') || {}).includes('quick'));
   check('convergence settings saved to db', JSON.stringify(DB.get('data/users/viewer-1/prefs') || {}).includes('"convergence":{"enabled":true,"threshold":70}'));
-  check('no page errors', errs.length === 0, errs.slice(0, 5));
+  // The second convergence check is made to fail on purpose; its two logged errors are expected.
+  const unexpected = errs.filter(e => !/"Sorry, I c|Convergence check failed: Error: reply was not JSON/.test(e));
+  check('no page errors (other than the forced convergence failure)', unexpected.length === 0 && errs.length === 2, errs.slice(0, 5));
   await ctx.close();
 
   // Fresh browser profile (empty IndexedDB): sessions must come back from db

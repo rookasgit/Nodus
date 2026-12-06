@@ -89,10 +89,24 @@ export const buildConvergencePayload = (input: ConvergenceInput) => ({
   },
 });
 
-/** Mean agreement and the minority agent from the judge's pairs; pairs naming unknown agents are dropped. */
+/** Lower case, no leading "The", punctuation folded to spaces: "The Second-Order Analyst" → "second order analyst". */
+const normName = (s: string) => s.toLowerCase().trim().replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Mean agreement and the minority agent from the judge's pairs; pairs naming unknown agents are dropped.
+ * Names are matched loosely (a judge often writes "Empiricist" for "The Empiricist"): exact, then
+ * normalized, then a unique containment either way.
+ */
 export const summarizeConvergence = (input: ConvergenceInput, rawPairs: any[], consensus: string): ConvergenceResult => {
-  const idByName = new Map(input.stances.map(s => [s.name.trim().toLowerCase(), s.agentId]));
-  const idOf = (name: any) => typeof name === 'string' ? idByName.get(name.trim().toLowerCase()) : undefined;
+  const byNorm = new Map(input.stances.map(s => [normName(s.name), s.agentId]));
+  const idOf = (name: any): string | undefined => {
+    if (typeof name !== 'string' || !name.trim()) return undefined;
+    const n = normName(name);
+    const direct = byNorm.get(n) ?? input.stances.find(s => s.agentId === name.trim())?.agentId;
+    if (direct) return direct;
+    const hits = input.stances.filter(s => { const m = normName(s.name); return n.length >= 3 && (m.includes(n) || n.includes(m)); });
+    return hits.length === 1 ? hits[0].agentId : undefined;
+  };
   const pairs: ConvergencePair[] = [];
   const seen = new Set<string>();
   for (const p of Array.isArray(rawPairs) ? rawPairs : []) {
@@ -124,6 +138,8 @@ export async function checkConvergence(input: ConvergenceInput, ai: AIClient, cb
   if (usage) cb.onUsage?.({ input: usage.promptTokenCount || 0, output: usage.candidatesTokenCount || 0 });
   const parsed = resilientJSONParse(response.text || '');
   const result = summarizeConvergence(input, parsed?.pairs, parsed?.consensus);
-  if (!result.pairs.length) throw new Error('Convergence check returned no usable pairs');
+  if (!result.pairs.length) {
+    throw new Error(parsed ? `no pairs matched the panel's names (reply: ${(response.text || '').slice(0, 160)})` : `reply was not JSON (${(response.text || '').slice(0, 160)})`);
+  }
   return result;
 }

@@ -243,6 +243,22 @@ const convInput = { question: 'Ban cars?', stances: [{ agentId: 'societal', name
   check('convergence: unusable reply and fewer than two stances throw', failed && tooFew);
   const low = summarizeConvergence(convInput, [{ agent1: 'Adam Curtis', agent2: 'Jeff Mills', agreement: 5 }], '');
   check('convergence: low agreement stays below the threshold', low.agreement === 5 && low.agreement < 70);
+  // Live run 12-06 (Lab panel): the check failed. A judge writing "Empiricist" for "The Empiricist" dropped every pair.
+  const lab = { question: 'q', stances: [
+    { agentId: 'lab-empiricist', name: 'The Empiricist', stance: stA },
+    { agentId: 'lab-secondorder', name: 'The Second-Order Analyst', stance: stB },
+    { agentId: 'lab-operator', name: 'The Operator', stance: stC },
+  ] };
+  const loose = summarizeConvergence(lab, [
+    { agent1: 'Empiricist', agent2: 'second order analyst', agreement: 40 },
+    { agent1: 'the empiricist', agent2: 'Operator', agreement: 60 },
+    { agent1: 'Second-Order', agent2: 'lab-operator', agreement: 80 },
+  ], 'c');
+  check('convergence: names matched loosely (no "The", case, punctuation, prefix, agent id)', loose.pairs.length === 3 && loose.agreement === 60 && loose.minorityId === 'lab-empiricist');
+  const ambiguous = summarizeConvergence({ question: 'q', stances: [{ agentId: 'x', name: 'The Analyst A', stance: stA }, { agentId: 'y', name: 'The Analyst B', stance: stB }] }, [{ agent1: 'Analyst', agent2: 'The Analyst B', agreement: 50 }], '');
+  check('convergence: an ambiguous partial name is dropped, not guessed', ambiguous.pairs.length === 0);
+  const why = await quiet(() => checkConvergence(convInput, fakeAI(() => JSON.stringify({ pairs: [{ agent1: 'Nobody', agent2: 'Else', agreement: 9 }], consensus: '' })).ai).catch(e => e.message));
+  check('convergence: a failure says why, with the start of the reply', /no pairs matched the panel's names \(reply: \{"pairs"/.test(why), why);
 }
 {
   const frictionJSON = JSON.stringify({ provocation: 'The ban fails.', full_analysis: 'Because…', stance: 'Ban fails', confidence: 40, would_change_mind_if: 'X', stance_changed_from_previous: true });

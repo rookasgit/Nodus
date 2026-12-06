@@ -123,6 +123,8 @@ const stanceRoundLabels = (agentMsgs: Message[]) => {
 interface ConvergenceState {
   status: 'checking' | 'done' | 'error';
   result?: ConvergenceResult;
+  /** Why the check failed, kept so a failure can be diagnosed from the saved session. */
+  error?: string;
   /** The friction turn run for this round, once the user asked for one. */
   frictionMessageId?: string;
 }
@@ -1722,8 +1724,26 @@ const generateArtifactHTML = (conversation: any) => {
     } catch (error: any) {
       console.error('Convergence check failed:', error);
       if (isQuotaError(error)) setShowQuotaError(true);
-      setState({ status: 'error' });
+      setState({ status: 'error', error: String(error?.message || error).slice(0, 300) });
     }
+  };
+
+  /**
+   * Re-runs a failed convergence check (one call, on request). The holder closes its round:
+   * walk back over replies of the same kind (opening or debate) up to the previous check,
+   * and use each agent's latest stance there.
+   */
+  const handleRetryConvergence = (holderId: string) => {
+    if (!currentId) return;
+    const { userMsg, agentMsgs } = roundOf(holderId);
+    const end = agentMsgs.findIndex(m => m.id === holderId);
+    if (end < 0) return;
+    const kind = (m: Message) => m.isFriction ? 'friction' : m.isDebate ? 'debate' : 'opening';
+    let start = end;
+    while (start > 0 && kind(agentMsgs[start - 1]) === kind(agentMsgs[end]) && !agentMsgs[start - 1].convergence) start--;
+    const latest = latestStances(agentMsgs.slice(start, end + 1));
+    const stances = Object.entries(latest).map(([agentId, stance]) => ({ agentId, name: speakerName(agentId, activeSettings, appMode), stance }));
+    runConvergence(currentId, holderId, userMsg?.text || '', stances);
   };
 
   /** The round (user message and the replies after it) that contains message `id`. */
@@ -3362,6 +3382,8 @@ const generateArtifactHTML = (conversation: any) => {
                                   threshold={convergenceSettings.threshold}
                                   nameOf={(id) => speakerName(id, activeSettings, appMode)}
                                   frictionDone={!!msg.convergence.frictionMessageId}
+                                  error={msg.convergence.error}
+                                  onRetry={convergenceSettings.enabled ? () => handleRetryConvergence(msg.id) : undefined}
                                   onInjectFriction={isLastGroup && !group.synthMsg ? () => handleInjectFriction(msg.id) : undefined}
                                   disabled={isProcessing}
                                 />
