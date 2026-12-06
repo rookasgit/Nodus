@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } = await import('../src/engine/debate.ts');
+const { runOpeningRound, runIndependentOpening, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } = await import('../src/engine/debate.ts');
 const { runLedgerPrepass, checkFacts, parseFactCheckStatus } = await import('../src/engine/factCheck.ts');
 const { synthesize } = await import('../src/engine/synthesis.ts');
 const { reviewDraft } = await import('../src/engine/canvas.ts');
@@ -124,6 +124,40 @@ const snapshot: Record<string, any> = {};
   const { ai, calls } = fakeAI(() => new Error('429 RESOURCE_EXHAUSTED'));
   const r = await quiet(() => runOpeningRound({ agents: [agentA], text: 'x', attachments: [], liveContext: '', history: [], nameOf, debateRules: '', useSearch: false }, ai));
   check('opening: quota error stops the loop', r.status === 'error' && calls.length === 2 /* one withRetry retry */);
+}
+
+// --- independent opening (one call per persona) ---------------------------------
+
+{
+  const { ai, calls } = fakeAI((p) => JSON.stringify({ provocation: 'P-' + p.config.systemInstruction.slice(0, 5), full_analysis: 'F' }));
+  const started: string[] = []; const texts: Record<string, number> = {}; const done: Record<string, any> = {}; const usage: any[] = [];
+  await runIndependentOpening({ agents: [agentA, agentDeep], text: 'Ban cars?', attachments: [att], liveContext: '', history: round, nameOf, debateRules: rules, useSearch: false, systemInjection: 'PIVOT!' }, ai, {
+    onAgentStart: id => started.push(id), onAgentText: id => { texts[id] = (texts[id] || 0) + 1; }, onAgentDone: (id, r) => { done[id] = r; }, onUsage: u => usage.push(u),
+  });
+  const [pa, pb] = calls.map(c => c.payload); const ta = promptOf(pa);
+  snapshot['opening.independent'] = pa;
+  check('independent: one streamed call per persona', calls.length === 2 && calls.every(c => c.fn === 'stream'));
+  check('independent: each persona its own model and system instruction', pa.model === MODEL_IDS.BALANCED && pb.model === MODEL_IDS.DEEP && pa.config.systemInstruction.startsWith('SYS-A') && pb.config.systemInstruction.startsWith('SYS-B') && pa.config.systemInstruction.endsWith(P.AGENT_JSON_DIRECTIVE));
+  check('independent: no roster, no other persona in the prompt', !ta.includes('SYS-B') && !ta.includes('Agent ID') && !promptOf(pb).includes('SYS-A'));
+  check('independent: rules, Black Swan, delimited history and question', ta.startsWith(rules + 'PIVOT!\n\n') && ta.includes('<transcript>\nUser: Should cities ban cars?\n\nAdam Curtis: Full A') && ta.includes('<question>\nBan cars?\n</question>') && ta.includes('You have not seen the other panelists'));
+  check('independent: attachment before prompt, JSON schema without search', pa.contents.parts[0].inlineData?.data === 'QUJD' && pa.config.responseMimeType === 'application/json' && pa.config.responseSchema.required.includes('provocation') && !pa.config.tools);
+  check('independent: start once, stream, done per agent', JSON.stringify(started.sort()) === '["societal","tech"]' && texts.societal >= 2 && done.societal.provocation === 'P-SYS-A' && done.tech.provocation === 'P-SYS-B');
+  check('independent: usage per call', usage.length === 2);
+}
+{
+  const { ai, calls } = fakeAI(() => '```json\n{"provocation": "p", "full_analysis": "f"}\n```');
+  await runIndependentOpening({ agents: [agentA], text: 'Ban cars?', attachments: [], liveContext: 'LIVE NEWS', history: [], nameOf, debateRules: '', useSearch: true }, ai);
+  const p = calls[0].payload;
+  snapshot['opening.independent.search'] = p;
+  check('independent (search): search tool, no schema, live context, no empty transcript', p.config.tools?.[0]?.googleSearch && !p.config.responseSchema && promptOf(p).includes('<question>\nCURRENT GLOBAL CONTEXT: \nLIVE NEWS\n\nUSER PROMPT: Ban cars?\n</question>') && !promptOf(p).includes('<transcript>'));
+}
+{
+  // One persona fails, one returns nothing usable: the third still finishes.
+  const agentC = { ...agentA, id: 'futurist', systemInstruction: 'SYS-C' };
+  const { ai } = fakeAI((p) => p.config.systemInstruction.startsWith('SYS-A') ? new Error('boom') : p.config.systemInstruction.startsWith('SYS-B') ? '   ' : agentJSON);
+  const errors: string[] = []; const done: string[] = [];
+  await quiet(() => runIndependentOpening({ agents: [agentA, agentB, agentC], text: 'x', attachments: [], liveContext: '', history: [], nameOf, debateRules: '', useSearch: false }, ai, { onAgentError: id => errors.push(id), onAgentDone: id => done.push(id) }));
+  check('independent: failures stay on their own card', JSON.stringify(errors.sort()) === '["societal","tech"]' && JSON.stringify(done) === '["futurist"]');
 }
 
 // --- debate round ---------------------------------------------------------------

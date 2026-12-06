@@ -11,14 +11,18 @@ import {
 } from './shared';
 import {
   AGENT_JSON_DIRECTIVE, agentResponseSchema, buildAgentRetryPrompt, buildCouncilContext, buildDebatePrompt,
-  buildDeepDivePrompt, buildEffectiveUserPrompt, buildOpeningTranscript, buildOrchestratorPrompt,
+  buildDeepDivePrompt, buildEffectiveUserPrompt, buildOpeningAgentPrompt, buildOpeningHistory, buildOpeningTranscript, buildOrchestratorPrompt,
   buildOrchestratorSystemInstruction, buildParameterRewritePrompt, buildRebuttalPrompt, buildRoster, formatTranscript,
   orchestratorResponseSchema,
 } from './prompts';
 
 // ---------------------------------------------------------------------------
-// Opening round: one "Task Force Orchestrator" call writes every agent's reply.
+// Opening round. Independent (default): one call per persona, in parallel, so
+// no persona sees another's answer. Quick: one "Task Force Orchestrator" call
+// writes every agent's reply (fewer calls, less independent).
 // ---------------------------------------------------------------------------
+
+export type OpeningMode = 'independent' | 'quick';
 
 export interface OpeningRoundInput {
   agents: EngineAgent[];
@@ -34,7 +38,7 @@ export interface OpeningRoundInput {
   debateRules: string;
   /** Lab agents always search; Council agents only with News Mode. */
   useSearch: boolean;
-  /** Replaces the orchestrator's default system instruction (Black Swan branches). */
+  /** Black Swan scenario: replaces the orchestrator's default system instruction (quick), or opens every persona's prompt (independent). */
   systemInjection?: string;
 }
 
@@ -120,6 +124,56 @@ export async function runOpeningRound(
     }
   }
   return { status: 'invalid' };
+}
+
+/** One persona's opening call: its own persona, model and search setting, and the question alone. */
+export const buildOpeningAgentPayload = (agent: EngineAgent, input: OpeningRoundInput) => {
+  const { text, attachments, liveContext, history, nameOf, debateRules, useSearch, systemInjection } = input;
+  const prompt = buildOpeningAgentPrompt(debateRules, buildEffectiveUserPrompt(text, liveContext), buildOpeningHistory(history, nameOf), systemInjection);
+  const parts: any[] = (attachments || []).map(att => ({ inlineData: { mimeType: att.mimeType, data: att.data } }));
+  parts.push({ text: prompt });
+  const config: any = {
+    systemInstruction: agent.systemInstruction + AGENT_JSON_DIRECTIVE,
+    ...getAgentGenerationConfig(0.7, useSearch),
+  };
+  // Search turns off JSON mode on Gemini; the directive and the tolerant parser stand in.
+  if (!useSearch) {
+    config.responseMimeType = "application/json";
+    config.responseSchema = agentResponseSchema();
+  }
+  return { model: agent.model || MODEL_IDS.BALANCED, contents: { parts }, config };
+};
+
+export interface IndependentOpeningCallbacks {
+  /** First streamed text: the call is running (cards wait until then). */
+  onAgentStart?: (agentId: string) => void;
+  onAgentText?: (agentId: string, p: AgentPartial) => void;
+  onAgentDone?: (agentId: string, result: AgentResult) => void;
+  /** One agent's failure; the others carry on. */
+  onAgentError?: (agentId: string, error: any) => void;
+  onUsage?: (usage: TokenUsage) => void;
+}
+
+/** All personas in parallel; resolves when every one has finished or failed. */
+export async function runIndependentOpening(input: OpeningRoundInput, ai: AIClient, cb: IndependentOpeningCallbacks = {}): Promise<void> {
+  await Promise.all(input.agents.map(async (agent) => {
+    let started = false;
+    try {
+      const fullText = await streamAgentReply(ai, buildOpeningAgentPayload(agent, input), {
+        onPartial: (p) => {
+          if (!started) { started = true; cb.onAgentStart?.(agent.id); }
+          cb.onAgentText?.(agent.id, p);
+        },
+        onUsage: cb.onUsage,
+      });
+      const result = parseAgentResponse(fullText);
+      if (!result.provocation.trim() && !result.fullAnalysis.trim()) throw new Error('Empty response');
+      cb.onAgentDone?.(agent.id, result);
+    } catch (error: any) {
+      console.error(`Opening call failed for ${agent.name}:`, error);
+      cb.onAgentError?.(agent.id, error);
+    }
+  }));
 }
 
 // ---------------------------------------------------------------------------

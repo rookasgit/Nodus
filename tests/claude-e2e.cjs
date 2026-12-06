@@ -19,11 +19,16 @@ const fakeRuntime = () => {
   const allText = (input) => typeof input === 'string' ? input : input.map(t => t.content).join('\n');
   const sample = async (input, opts = {}) => {
     const text = allText(input);
-    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access') });
+    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>'), combined: text.includes('Agent ID:'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
     let answer;
     if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
     const ids = [...text.matchAll(/Agent ID: "([^"]+)"/g)].map(m => m[1]);
-    if (ids.length && text.includes('"responses"')) {
+    if (text.includes('<question>')) {
+      // Independent opening: one call per persona.
+      await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
+      window.__openN = (window.__openN || 0) + 1;
+      answer = JSON.stringify({ provocation: `Provocation from agent ${window.__openN}.`, full_analysis: `Full analysis ${window.__openN}. Point A. Point B.` });
+    } else if (ids.length && text.includes('"responses"')) {
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
       answer = JSON.stringify({ responses: ids.map((id, i) => ({ agentId: id, provocation: `Provocation from agent ${i + 1}.`, full_analysis: `Full analysis ${i + 1}. Point A. Point B.` })) });
     } else if (text.includes('heatmap_data')) {
@@ -101,7 +106,9 @@ const fakeRuntime = () => {
   await page.waitForFunction(() => document.body.innerText.includes('Provocation from agent 1'), null, { timeout: 90000 });
   check('debate streamed after 11s think (no timeout)', true, `${Date.now() - t0}ms`);
   await page.waitForTimeout(1500);
-  const master = calls.find(c => c.wantsJson && c.head.includes('ROLE') || c.head.includes('orchestrator'));
+  const openingCalls = calls.filter(c => c.opening);
+  check('independent opening: one call per persona, each with its own persona', openingCalls.length === 6 && new Set(openingCalls.map(c => c.role)).size === 6 && !calls.some(c => c.combined), openingCalls.length);
+  check('independent opening: all six cards answered', await page.evaluate(() => [1, 2, 3, 4, 5, 6].every(n => document.body.textContent.includes(`Provocation from agent ${n}.`))));
   check('master call: named Sonnet 5.5 + default tier, no cache', calls.some(c => c.model === 'claude-sonnet-5-5' && c.tier === 'default' && c.cache === false));
   check('News Mode searched Exa with the topic', searches.some(x => x.server === 'Exa' && x.tool === 'web_search_exa' && /four-day week/.test(x.input.query) && x.input.numResults), JSON.stringify(searches[0]));
   check('live web results reached the debate prompt', calls.some(c => c.liveCtx));
@@ -140,6 +147,22 @@ const fakeRuntime = () => {
   const regen = calls.slice(before);
   check('Regenerate with Corrections re-synthesizes and re-checks', regen.some(c => c.model === 'claude-opus-5-5' && c.wantsJson) && regen.some(c => c.hasTools), regen.map(c => c.head.slice(0, 40)).join(' | '));
 
+  // Quick opening (one combined call) from the settings window
+  await page.locator('button[title="Settings"]').click();
+  await page.getByText('Quick opening (one call)').click();
+  await page.getByRole('button', { name: 'Mixed' }).click();
+  await page.waitForTimeout(300);
+  const modelValues = await page.locator('select:has(option[value="gemini-4-hydrogen-xhigh"])').evaluateAll(sels => sels.map(s => s.value));
+  check('Mixed panel models: Fast, Balanced and Deep spread across personas', modelValues.length === 6 && ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-4-hydrogen-xhigh'].every(m => modelValues.filter(v => v === m).length === 2), modelValues);
+  await page.locator('h2:has-text("Council Configuration") + button').click();
+  const beforeQuick = calls.length;
+  await page.getByPlaceholder('Submit a topic').fill('And a three-day weekend for the founders?');
+  await page.getByPlaceholder('Submit a topic').press('Enter');
+  for (let t = Date.now(); !calls.slice(beforeQuick).some(c => c.combined) && Date.now() - t < 60000;) await page.waitForTimeout(250);
+  await page.waitForFunction(() => document.body.textContent.includes('Provocation from agent 1.') && !document.body.textContent.includes('WAITING'), null, { timeout: 60000 });
+  const quickCalls = calls.slice(beforeQuick).filter(c => c.opening || c.combined);
+  check('quick opening: one combined call', quickCalls.length === 1 && quickCalls[0].combined, quickCalls.length);
+
   // Export via downloads capability
   const exportBtn = page.getByRole('button', { name: 'Full .MD' });
   if (await exportBtn.count()) { await exportBtn.click(); await page.waitForTimeout(800); }
@@ -151,6 +174,7 @@ const fakeRuntime = () => {
   const sessionDocs = [...DB.keys()].filter(k => k.startsWith('data/users/viewer-1/s_'));
   check('session saved to per-user db', sessionDocs.length >= 1, sessionDocs);
   check('settings saved to db', DB.has('data/users/viewer-1/settings'));
+  check('opening mode saved to db', JSON.stringify(DB.get('data/users/viewer-1/prefs') || {}).includes('quick'));
   check('no page errors', errs.length === 0, errs.slice(0, 5));
   await ctx.close();
 

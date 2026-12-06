@@ -18,7 +18,7 @@ Nodus is built as an experimental, client-side heavy React Co-Creation Studio, p
 ### 0. The Engine Layer (`src/engine/`)
 All AI logic lives outside the React tree. `App.tsx` handlers are thin wrappers: they set state, call an engine function, and apply the result. Engine functions take plain inputs (agents, messages, settings, mode), an `ai` client (`getAI()`, so both builds route the same way) and callbacks (`onText`, `onPartial`/`onAgentText`, `onUsage`, `onFactCheckSources`), and return results; they never touch React state.
 * `prompts.ts`: every prompt and response schema the app sends. `App.tsx` contains no prompt text.
-* `debate.ts`: the opening round (one combined Task Force Orchestrator call), the debate round (one parallel call per agent), the Gavel rebuttal, card retry, deep dive and slider rewrite.
+* `debate.ts`: the opening round (by default one call per persona, in parallel, each with its own persona, model and search setting, and none seeing the others' answers; "Quick opening" in Settings keeps the single combined Task Force Orchestrator call), the debate round (one parallel call per agent), the Gavel rebuttal, card retry, deep dive and slider rewrite.
 * `factCheck.ts`: the Grounded Ledger pre-pass, and the **Check Facts** button's `STATUS:` check of a finished synthesis (with search, the round's arguments and its attachments). A flagged synthesis offers **Regenerate with Corrections**.
 * `synthesis.ts`: one `synthesize()` for a new synthesis, a retry (same mode, same pipeline) and a regeneration with fact-check corrections (skips the pre-pass, keeps the previous verified facts).
 * `canvas.ts` (Task Force review of a draft) and `panels.ts` (suggested experts, generated Task Forces, generated persona prompts for Add Thinker / Edit Persona, Black Swan scenarios). The modals call these; no component calls the AI directly.
@@ -31,7 +31,8 @@ Custom and Task Force agents (`custom-*` ids) are resolved through `resolveAgent
 ### 1. Multi-Agent Orchestration & The War Room
 The foundation of the application sits in `appMode === 'LAB'` or `appMode === 'COUNCIL'`. Instead of passing user queries to a massive monolithic prompt, Nodus orchestrates arrays of distinct `CustomAgent` objects.
 * Each agent object carries its own `systemInstruction`, parameters, and deterministic constraints.
-* In parallel, Nodus maps the prompt across the selected active agents, invoking `ai.models.generateContentStream` for each.
+* In parallel, Nodus maps the prompt across the selected active agents, invoking `ai.models.generateContentStream` for each. Each card streams, fails and retries on its own; a card whose call is queued shows "waiting…" until it starts.
+* **Panel models** (Settings): Uniform (one model for every persona), Mixed (Fast, Balanced and Deep spread across the personas' methods, two of each, from `MIXED_PANEL_MODELS`) or Custom (per persona). Different models disagree more than one model playing every role. The telemetry's "Models that answered" list shows what ran, in both builds: the Gemini server returns the model it used.
 * **Black Swan Engine / Gavel:** Agents can specifically target statements from other streams. If an agent "Gavel" is clicked, Nodus attaches the specific `parentMsg.text` context to a specialized system prompt, forcing the responding agent to break the argument constructively.
 
 ### 2. Strict JSON Coercion (`responseSchema`)

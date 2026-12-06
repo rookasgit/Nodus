@@ -20,7 +20,7 @@ import { CloudStore } from './lib/cloudStore';
 import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
 import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode } from './engine/prompts';
 import { TokenUsage, isQuotaError } from './engine/shared';
-import { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
+import { runOpeningRound, runIndependentOpening, OpeningMode, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
 import { checkFacts } from './engine/factCheck';
 import { synthesize } from './engine/synthesis';
 import { reviewDraft } from './engine/canvas';
@@ -51,6 +51,8 @@ interface Message {
   roleId: string;
   text: string;
   isTyping?: boolean;
+  /** Independent opening: the call is queued and has not streamed yet. */
+  isWaiting?: boolean;
   deepDives?: DeepDive[];
   attachments?: Attachment[];
   factCheck?: FactCheck;
@@ -93,6 +95,7 @@ interface Conversation {
 
 const STORAGE_KEY = 'the-council-conversations';
 const SETTINGS_KEY = 'the-council-settings';
+const OPENING_MODE_KEY = 'nodus-opening-mode';
 
 export default function App() {
   const [appMode, setAppMode] = useState<'COUNCIL' | 'LAB'>('COUNCIL');
@@ -116,6 +119,8 @@ export default function App() {
   const [showQuotaError, setShowQuotaError] = useState(false);
   const [isExtractMode, setIsExtractMode] = useState(false);
   const [isNewsModeEnabled, setIsNewsModeEnabled] = useState(false);
+  // Opening round: one call per persona (default) or one combined call.
+  const [openingMode, setOpeningMode] = useState<OpeningMode>(() => safeStorage.getItem(OPENING_MODE_KEY) === 'quick' ? 'quick' : 'independent');
   // Claude build: web search works only when the viewer has connected Exa.
   const [webSearchReady, setWebSearchReady] = useState(!IS_CLAUDE_ARTIFACT);
   useEffect(() => {
@@ -335,6 +340,20 @@ export default function App() {
       // Doing it only on load is often sufficient, but we can leave it as is for UI stability.
     }
   }, [currentConv]);
+
+  useEffect(() => {
+    // Claude build: browser storage may not persist in the artifact frame
+    if (CloudStore.enabled && !safeStorage.getItem(OPENING_MODE_KEY)) {
+      CloudStore.loadPrefs().then(p => { if (p?.openingMode === 'quick') setOpeningMode('quick'); });
+    }
+  }, []);
+
+  const isFirstOpeningMode = useRef(true);
+  useEffect(() => {
+    if (isFirstOpeningMode.current) { isFirstOpeningMode.current = false; return; }
+    safeStorage.setItem(OPENING_MODE_KEY, openingMode);
+    CloudStore.savePrefs({ openingMode });
+  }, [openingMode]);
 
   // Save settings to local storage
   useEffect(() => {
@@ -1669,12 +1688,14 @@ const generateArtifactHTML = (conversation: any) => {
       agentsToRun = allAvailableAgents;
     }
     
+    const independent = openingMode === 'independent';
     // Add all empty messages to state first
     const agentMessages = agentsToRun.map(agent => ({
       id: uuidv4(),
       roleId: agent.id,
       text: '',
-      isTyping: true
+      isTyping: true,
+      ...(independent ? { isWaiting: true } : {}),
     }));
 
     updateConv(targetId, c => ({
@@ -1682,20 +1703,45 @@ const generateArtifactHTML = (conversation: any) => {
       messages: [...c.messages, ...agentMessages]
     }));
 
-    // One combined "Task Force Orchestrator" call writes every agent's reply.
-    const result = await runOpeningRound({
+    const openingInput = {
       agents: agentsToRun,
       text,
       attachments,
       liveContext,
       // LIMIT CONTEXT: Only look at the last 12 messages to save tokens
       history: messages.slice(-12),
-      nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
+      nameOf: (roleId: string) => speakerName(roleId, activeSettings, appMode),
       debateRules: getDebateRulesStr(latestConv, appMode),
       // Lab agents: always search. Council agents: only with News Mode.
       useSearch: appMode === 'LAB' || (appMode === 'COUNCIL' && isNewsModeEnabled),
       systemInjection,
-    }, getAI(), { onUsage: addAgentUsage });
+    };
+
+    if (independent) {
+      // One call per persona; each card streams, finishes or fails on its own.
+      const cardId = (roleId: string) => agentMessages.find(am => am.roleId === roleId)?.id;
+      const updateCard = (roleId: string, patch: Partial<Message>) => updateConv(targetId, c => ({
+        ...c,
+        messages: c.messages.map(msg => msg.id === cardId(roleId) ? { ...msg, ...patch } : msg)
+      }));
+      await runIndependentOpening(openingInput, getAI(), {
+        onAgentStart: (roleId) => updateCard(roleId, { isWaiting: false }),
+        onAgentText: (roleId, p) => updateCard(roleId, { text: p.text, fullAnalysis: p.fullAnalysis }),
+        onAgentDone: (roleId, { provocation, fullAnalysis }) => updateCard(roleId, {
+          text: provocation || fullAnalysis, fullAnalysis, isTyping: false, isWaiting: false,
+        }),
+        onAgentError: (roleId, error) => {
+          if (isQuotaError(error)) setShowQuotaError(true);
+          updateCard(roleId, { text: isQuotaError(error) ? '[Connection lost]' : '[Analysis Failed]', fullAnalysis: undefined, isTyping: false, isWaiting: false });
+        },
+        onUsage: addAgentUsage,
+      });
+      setIsProcessing(false);
+      return;
+    }
+
+    // Quick opening: one combined "Task Force Orchestrator" call writes every agent's reply.
+    const result = await runOpeningRound(openingInput, getAI(), { onUsage: addAgentUsage });
 
     if (result.status === 'ok') {
       // Fan-out updates
@@ -3031,6 +3077,7 @@ const generateArtifactHTML = (conversation: any) => {
                                 roleId={msg.roleId} 
                                 text={msg.text} 
                                 isTyping={msg.isTyping} 
+                                isWaiting={msg.isWaiting}
                                 settings={activeSettings}
                                 deepDives={msg.deepDives}
                                 onDeepDive={handleDeepDive}
@@ -3469,6 +3516,8 @@ const generateArtifactHTML = (conversation: any) => {
           }
         }} 
         appMode={appMode}
+        openingMode={openingMode}
+        onOpeningModeChange={setOpeningMode}
       />
 
       <CustomAgentModal

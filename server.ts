@@ -106,6 +106,8 @@ async function startServer() {
       );
       return res.json({
         text: response.text ?? "",
+        // The model that answered, so the UI can show it ("Models that answered").
+        modelVersion: response.modelVersion ?? model,
         candidates: response.candidates ?? [],
         usageMetadata: response.usageMetadata ?? null,
       });
@@ -154,6 +156,7 @@ async function startServer() {
         }
       }, 10000);
 
+      let sentModel = false;
       for await (const chunk of responseStream) {
         if (aborted) break;
         // Forward only what the client reads: text, token usage and grounding metadata
@@ -163,6 +166,11 @@ async function startServer() {
           text: chunk.text ?? "",
           usageMetadata: chunk.usageMetadata ?? null,
         };
+        if (!sentModel) {
+          // The model that answered, once per stream.
+          payload.modelVersion = chunk.modelVersion ?? model;
+          sentModel = true;
+        }
         if (candidate?.groundingMetadata) {
           payload.candidates = [{ groundingMetadata: candidate.groundingMetadata }];
         }

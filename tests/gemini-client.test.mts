@@ -2,6 +2,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = ((url: any, init?: any) => realFetch(String(url).startsWith('/') ? 'http://localhost:' + (process.env.PORT || '3123') + url : url, init)) as any;
 const { getAI, withStreamTimeout, generateImage, fetchLiveContext, calculateQueryCost, withRetry } = await import('../src/lib/gemini.ts');
 const { migrateModelId } = await import('../src/models.ts');
+const { getServedModels } = await import('../src/lib/modelUsage.ts');
 let ok = true; const check = (name: string, cond: boolean, extra: any = '') => { console.log((cond ? 'PASS ' : 'FAIL ') + name, extra); if (!cond) ok = false; };
 
 // 1. generate with legacy ID + temperature (should map + strip)
@@ -16,6 +17,10 @@ for await (const c of withStreamTimeout(await getAI().models.generateContentStre
 }
 check('stream text', text === 'chunk1 chunk2', text);
 check('stream usage', usage?.promptTokenCount === 10);
+check('models that answered: recorded per call, Deep and Balanced by name', JSON.stringify(getServedModels()) === JSON.stringify([
+  { requested: 'Gemini 4 Hydrogen (Deep Reasoning)', served: 'Gemini 4 Hydrogen (Deep Reasoning)', calls: 1 },
+  { requested: 'Gemini 4 Hydrogen (Balanced)', served: 'Gemini 4 Hydrogen (Balanced)', calls: 1 },
+]), getServedModels());
 check('stream grounding passthrough', grounding?.groundingChunks?.[0]?.web?.uri === 'https://src.test');
 
 // 3. slow first token (12s) with 11s per-chunk client timeout: keepalive must keep it alive

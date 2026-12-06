@@ -1,5 +1,6 @@
 import React from 'react';
-import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, getActiveAgent } from '../agents';
+import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, MIXED_PANEL_MODELS, getActiveAgent } from '../agents';
+import type { OpeningMode } from '../engine/debate';
 import { X } from 'lucide-react';
 import { MODEL_IDS } from '../models';
 
@@ -9,12 +10,31 @@ interface SettingsModalProps {
   settings: UserSettings;
   onSettingsChange: (settings: UserSettings) => void;
   appMode: 'COUNCIL' | 'LAB';
+  openingMode: OpeningMode;
+  onOpeningModeChange: (mode: OpeningMode) => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, settings, onSettingsChange, appMode }) => {
+type PanelModels = 'uniform' | 'mixed' | 'custom';
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, settings, onSettingsChange, appMode, openingMode, onOpeningModeChange }) => {
+  const currentRoles = appMode === 'LAB' ? LAB_ROLES : ROLES;
+  const modelOf = (roleId: string) => (settings[roleId] || DEFAULT_SETTINGS[roleId])?.model;
+  const roleModels = currentRoles.map(r => modelOf(r.id));
+  const derivedPanel: PanelModels = new Set(roleModels).size === 1 ? 'uniform'
+    : currentRoles.every(r => modelOf(r.id) === MIXED_PANEL_MODELS[r.id]) ? 'mixed' : 'custom';
+  const [panelChoice, setPanelChoice] = React.useState<PanelModels | null>(null);
+  const panel = panelChoice ?? derivedPanel;
+  React.useEffect(() => { if (!isOpen) setPanelChoice(null); }, [isOpen]);
+
   if (!isOpen) return null;
 
-  const currentRoles = appMode === 'LAB' ? LAB_ROLES : ROLES;
+  const setPanelModels = (modelFor: (roleId: string) => string) => {
+    const newSettings = { ...settings };
+    currentRoles.forEach(role => {
+      newSettings[role.id] = { ...(newSettings[role.id] || DEFAULT_SETTINGS[role.id]), model: modelFor(role.id) };
+    });
+    onSettingsChange(newSettings);
+  };
 
   const handleChange = (roleId: string, field: 'thinkerId' | 'parameterValue' | 'model' | 'customInstruction' | 'isShadowCouncil', value: string | number | boolean) => {
     onSettingsChange({
@@ -42,34 +62,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-8">
-          {appMode === 'COUNCIL' && (
-            <div className="border-b border-zinc-800 pb-8 mb-4">
-              <h3 className="text-sm font-mono uppercase tracking-widest text-[#F4F4F0] mb-2">Global Council Model</h3>
-              <p className="text-xs text-zinc-500 mb-4">Apply a specific model to all council personas for this session.</p>
-              <select 
-                onChange={(e) => {
-                  const newModel = e.target.value;
-                  if (!newModel) return;
-                  const newSettings = { ...settings };
-                  ROLES.forEach(role => {
-                    newSettings[role.id] = {
-                      ...(newSettings[role.id] || DEFAULT_SETTINGS[role.id]),
-                      model: newModel
-                    };
-                  });
-                  onSettingsChange(newSettings);
-                  e.target.value = "";
-                }}
-                className="w-full bg-black border border-zinc-800 text-[#F4F4F0] p-3 font-sans text-sm focus:outline-none focus:border-zinc-500"
-                defaultValue=""
-              >
-                <option value="" disabled>Select a model to apply to all...</option>
-                {MODELS.map(m => (
-                  <option key={m.id} value={m.id}>{m.name}</option>
+          <div className="border-b border-zinc-800 pb-8 mb-4 space-y-8">
+            <div>
+              <h3 className="text-sm font-mono uppercase tracking-widest text-[#F4F4F0] mb-2">Opening Round</h3>
+              <div className="space-y-2">
+                {([
+                  ['independent', 'Independent (one call per persona)', 'Each persona answers alone, with its own model, before seeing the others. About one call per persona.'],
+                  ['quick', 'Quick opening (one call)', 'One model writes every persona in a single reply. Fewer calls, but the answers are less independent.'],
+                ] as [OpeningMode, string, string][]).map(([mode, label, hint]) => (
+                  <label key={mode} className="flex items-start gap-3 cursor-pointer">
+                    <input type="radio" name="opening-mode" checked={openingMode === mode} onChange={() => onOpeningModeChange(mode)} className="mt-1 accent-zinc-200" />
+                    <span>
+                      <span className="block text-sm text-[#F4F4F0]">{label}</span>
+                      <span className="block text-xs text-zinc-500">{hint}</span>
+                    </span>
+                  </label>
                 ))}
-              </select>
+              </div>
             </div>
-          )}
+
+            <div>
+              <h3 className="text-sm font-mono uppercase tracking-widest text-[#F4F4F0] mb-2">Panel Models</h3>
+              <p className="text-xs text-zinc-500 mb-4">Different models disagree more than one model playing every role. Applies to this session's {appMode === 'LAB' ? 'Lab' : 'Council'} personas.</p>
+              <div className="flex gap-2 mb-3">
+                {([['uniform', 'Uniform'], ['mixed', 'Mixed'], ['custom', 'Custom']] as [PanelModels, string][]).map(([p, label]) => (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={panel === p}
+                    onClick={() => {
+                      setPanelChoice(p);
+                      if (p === 'mixed') setPanelModels(id => MIXED_PANEL_MODELS[id] || DEFAULT_SETTINGS[id].model);
+                    }}
+                    className={`px-3 py-1 text-xs font-mono uppercase tracking-widest border ${panel === p ? 'border-zinc-300 text-[#F4F4F0] bg-zinc-900' : 'border-zinc-800 text-zinc-500 hover:text-zinc-300'}`}
+                  >{label}</button>
+                ))}
+              </div>
+              {panel === 'uniform' && (
+                <select
+                  aria-label="Model for every persona"
+                  value={new Set(roleModels).size === 1 ? roleModels[0] : ''}
+                  onChange={(e) => e.target.value && setPanelModels(() => e.target.value)}
+                  className="w-full bg-black border border-zinc-800 text-[#F4F4F0] p-3 font-sans text-sm focus:outline-none focus:border-zinc-500"
+                >
+                  <option value="" disabled>Select a model for every persona...</option>
+                  {MODELS.map(m => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+              )}
+              {panel === 'mixed' && <p className="text-xs text-zinc-500">Fast, Balanced and Deep spread across the personas' methods (two of each). Quick opening uses one model for everyone.</p>}
+              {panel === 'custom' && <p className="text-xs text-zinc-500">Pick a model per persona below.</p>}
+            </div>
+          </div>
 
           {currentRoles.map(role => {
             const currentSettings = settings[role.id] || DEFAULT_SETTINGS[role.id];

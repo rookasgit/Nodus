@@ -6,6 +6,8 @@
 import { IS_CLAUDE_ARTIFACT, AI_FEATURES } from './platform';
 import { claudeGenerateContent, claudeGenerateContentStream } from './claudeProvider';
 import { webSearch } from './webSearch';
+import { recordServedModel } from './modelUsage';
+import { MODELS, migrateModelId, resolveModelRequest } from '../models';
 
 // Mirror of the SDK's schema Type enum (string values are what the API expects).
 export enum Type {
@@ -32,12 +34,14 @@ export interface UsageMetadata {
 
 export interface GeminiGenerateResponse {
   text: string;
+  modelVersion?: string;
   candidates?: any[];
   usageMetadata?: UsageMetadata | null;
 }
 
 export interface GeminiStreamChunk {
   text?: string;
+  modelVersion?: string;
   candidates?: any[];
   usageMetadata?: UsageMetadata | null;
 }
@@ -69,9 +73,22 @@ async function postJSON(url: string, body: unknown): Promise<Response> {
   return res;
 }
 
+/** Record which model answered a call, by display name (see modelUsage.ts). */
+function noteServed(requestedId: string, modelVersion: string | undefined) {
+  if (!modelVersion) return;
+  const id = migrateModelId(requestedId) as string;
+  const requested = MODELS.find(m => m.id === id)?.name ?? id;
+  const served = modelVersion.replace(/^models\//, '').startsWith(resolveModelRequest(id).model)
+    ? requested
+    : (MODELS.find(m => m.id === modelVersion)?.name ?? modelVersion);
+  recordServedModel(requested, served);
+}
+
 async function generateContent(payload: GeminiPayload): Promise<GeminiGenerateResponse> {
   const res = await postJSON('/api/gemini/generate', payload);
-  return res.json();
+  const data: GeminiGenerateResponse = await res.json();
+  noteServed(payload.model, data.modelVersion);
+  return data;
 }
 
 function parseSSEData(line: string): GeminiStreamChunk | 'done' | null {
@@ -115,6 +132,7 @@ async function generateContentStream(payload: GeminiPayload): Promise<AsyncGener
         for (const line of lines) {
           const chunk = parseSSEData(line);
           if (chunk === 'done') return;
+          if (chunk?.modelVersion) noteServed(payload.model, chunk.modelVersion);
           if (chunk) yield chunk;
         }
       }

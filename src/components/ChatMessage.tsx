@@ -94,6 +94,8 @@ interface ChatMessageProps {
   roleId: string;
   text: string;
   isTyping?: boolean;
+  /** Queued: the call has not started streaming yet. */
+  isWaiting?: boolean;
   settings: UserSettings;
   deepDives?: DeepDive[];
   onDeepDive?: (messageId: string, keyword: string) => void;
@@ -189,7 +191,7 @@ const extractLinks = (text: string) => {
   return links;
 };
 
-export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, onRetry, onRegenerateWithFactCheck, onFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
+export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTyping, isWaiting, settings, deepDives = [], onDeepDive, customAgents = [], attachments = [], factCheck, onRetry, onRegenerateWithFactCheck, onFactCheck, onParameterChange, synthesizerData, fullAnalysis, tokenCount, sessionTokens, onRebuttal, availableAgents, allAgentsList, rebuttals, pendingInfographicPrompt, isGeneratingImage, onGenerateInfographic, imageUrl, onAppendToCanvas, isExtractMode, onExtractText, onExtractToBuffer, onActionClick }) => {
   let agent = getActiveAgent(roleId, settings);
   let parameterConfig: { name: string, min: number, max: number, default: number } | null = null;
 
@@ -423,7 +425,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({ id, roleId, text, isTy
 
               {isTyping && (
                 <div className="mt-4 text-[10px] font-mono text-zinc-500 italic animate-pulse">
-                   [ {(thinkingTraces[thinkingIndex] || '').toUpperCase()} ]
+                   [ {isWaiting ? 'WAITING…' : (thinkingTraces[thinkingIndex] || '').toUpperCase()} ]
                 </div>
               )}
             </>

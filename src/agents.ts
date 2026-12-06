@@ -275,6 +275,26 @@ export interface UserSettings {
   };
 }
 
+/**
+ * "Mixed" panel models: Fast / Balanced / Deep spread across methods (two of
+ * each per panel), so model diversity adds to method diversity instead of
+ * landing at random. Evidence-heavy and systemic lenses get Deep.
+ */
+export const MIXED_PANEL_MODELS: Record<string, string> = {
+  societal: MODEL_IDS.BALANCED,
+  cultural: MODEL_IDS.FAST,
+  creative: MODEL_IDS.FAST,
+  futurist: MODEL_IDS.BALANCED,
+  tech: MODEL_IDS.DEEP,
+  researcher: MODEL_IDS.DEEP,
+  'lab-empiricist': MODEL_IDS.DEEP,
+  'lab-systems': MODEL_IDS.BALANCED,
+  'lab-redteamer': MODEL_IDS.DEEP,
+  'lab-archivist': MODEL_IDS.FAST,
+  'lab-secondorder': MODEL_IDS.BALANCED,
+  'lab-operator': MODEL_IDS.FAST,
+};
+
 export const DEFAULT_SETTINGS: UserSettings = [...ROLES, ...LAB_ROLES].reduce((acc, role) => {
   acc[role.id] = {
     thinkerId: role.thinkers[0].id,

@@ -146,6 +146,22 @@ export const CloudStore = {
     schedule('settings', { value: settings });
   },
 
+  /** App preferences outside the per-role settings (e.g. the opening mode). */
+  savePrefs(prefs: Record<string, unknown>) {
+    schedule('prefs', { value: prefs });
+  },
+
+  async loadPrefs(): Promise<Record<string, unknown> | undefined> {
+    const store = await withTimeout(getStore(), null);
+    if (!store) return undefined;
+    try {
+      const snap = await withTimeout<any>(store.db.doc(docPath(store.uid, 'prefs')).get(), null);
+      return snap?.exists ? (snap.data()?.value as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
   async loadSettings<T>(): Promise<T | undefined> {
     const store = await withTimeout(getStore(), null);
     if (!store) return undefined;
