@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Sparkles } from 'lucide-react';
-import { ROLES, LAB_ROLES, MODELS, UserSettings, CustomAgent, getActiveAgent } from '../agents';
+import { ROLES, LAB_ROLES, MODELS, UserSettings, CustomAgent, getActiveAgent, getBaseInstruction } from '../agents';
 import { getAI } from '../lib/gemini';
 import { generatePersonaPrompt } from '../engine/panels';
 
@@ -45,7 +45,8 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
       if (role) {
         const agent = getActiveAgent(agentId, roleSettings, appMode);
         setName(agent.name);
-        setInstruction(agent.systemInstruction);
+        // The card (or the saved edit), not the rendered text with its slider setting and Shadow wrapper
+        setInstruction(getBaseInstruction(agentId, roleSettings));
         setModel(agent.model || MODELS[1].id);
         setColor(agent.color);
       }
@@ -60,7 +61,7 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
     if (!name.trim() || isGenerating) return;
     setIsGenerating(true);
     try {
-      const text = await generatePersonaPrompt(name, 'architecture', getAI());
+      const text = await generatePersonaPrompt(name, getAI());
       if (text) {
         setInstruction(text);
       }
@@ -125,7 +126,7 @@ export const EditPersonaModal: React.FC<Props> = ({ isOpen, onClose, agentId, ro
                   className="text-[10px] font-mono text-zinc-400 hover:text-[#F4F4F0] flex items-center gap-1 transition-colors disabled:opacity-50"
                 >
                   <Sparkles size={10} className={isGenerating ? "animate-pulse" : ""} /> 
-                  {isGenerating ? 'Researching...' : 'Deep Research Prompt'}
+                  {isGenerating ? 'Generating...' : 'Generate Persona Card'}
                 </button>
               </div>
               <textarea 

@@ -19,10 +19,10 @@ const fakeRuntime = () => {
   const allText = (input) => typeof input === 'string' ? input : input.map(t => t.content).join('\n');
   const sample = async (input, opts = {}) => {
     const text = allText(input);
-    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>'), combined: text.includes('Agent ID:'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
+    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>'), combined: text.includes('<agent id="'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
     let answer;
     if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
-    const ids = [...text.matchAll(/Agent ID: "([^"]+)"/g)].map(m => m[1]);
+    const ids = [...text.matchAll(/<agent id="([^"]+)"/g)].map(m => m[1]);
     if (text.includes('<question>')) {
       // Independent opening: one call per persona.
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
