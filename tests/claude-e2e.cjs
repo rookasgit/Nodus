@@ -19,9 +19,13 @@ const fakeRuntime = () => {
   const allText = (input) => typeof input === 'string' ? input : input.map(t => t.content).join('\n');
   const sample = async (input, opts = {}) => {
     const text = allText(input);
-    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>') && !text.includes('<positions>') && !text.includes('<consensus>'), combined: text.includes('<agent id="'), convergence: text.includes('<positions>'), friction: text.includes('<consensus>'), stances: text.includes('<stances>'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
+    await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, toolNames: opts.tools ? opts.tools.map(t => t.name) : undefined, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access'), opening: text.includes('<question>') && !text.includes('<positions>') && !text.includes('<consensus>'), combined: text.includes('<agent id="'), convergence: text.includes('<positions>'), friction: text.includes('<consensus>'), stances: text.includes('<stances>'), role: text.slice(text.indexOf('ROLE AND INSTRUCTIONS'), text.indexOf('ROLE AND INSTRUCTIONS') + 300) });
     let answer;
-    if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
+    if (opts.tools) {
+      await opts.tools[0].execute({ query: 'four-day week evidence', objective: 'pull the pilot retention rate' }, { signal: new AbortController().signal });
+      const reader = opts.tools.find(t => t.name === 'read_pages');
+      if (reader) await reader.execute({ urls: ['https://example.org/four-day-week', 'http://insecure.example'] }, { signal: new AbortController().signal });
+    }
     const ids = [...text.matchAll(/<agent id="([^"]+)"/g)].map(m => m[1]);
     if (text.includes('<positions>') && (window.__convN = (window.__convN || 0) + 1) === 2) {
       answer = 'Sorry, I cannot compare these.'; // second check fails: exercises the saved error and Retry
@@ -70,9 +74,18 @@ const fakeRuntime = () => {
   const db = { doc: mkDoc, collection: (c) => ({ get: async () => { const rows = await window.__dbList(c); return { docs: rows.map(([p, v]) => ({ id: p.split('/').pop(), exists: true, data: () => v })) }; }, doc: (id) => mkDoc(c + '/' + id) }) };
   const EXA_TEXT = 'Title: UK four-day week pilot: final results\nURL: https://example.org/four-day-week\nPublished: 2026-11-01\nText: 92% of companies kept the policy.';
   const mcp = window.__noExa ? null : {
-    listTools: async (server) => ({ servers: [{ server: 'Exa', authStatus: 'connected', tools: [{ name: 'web_search_exa', description: '' }] }] }),
-    describeTool: async () => ({ name: 'web_search_exa', inputSchema: { type: 'object', properties: { query: { type: 'string' }, numResults: { type: 'number' } }, required: ['query'] } }),
-    callTool: async (server, tool, input) => { await window.__search({ server, tool, input }); return { content: [{ type: 'text', text: EXA_TEXT }], payload: EXA_TEXT }; },
+    // Exa's live schemas (2026-12): web_search_exa requires an objective beside the query.
+    listTools: async (server) => ({ servers: [{ server: 'Exa', authStatus: 'connected', tools: [{ name: 'web_search_exa', description: '' }, { name: 'web_fetch_exa', description: '' }] }] }),
+    describeTool: async (server, tool) => tool === 'web_fetch_exa'
+      ? ({ name: tool, inputSchema: { type: 'object', additionalProperties: false, properties: { urls: { type: 'array', items: { type: 'string' } }, maxCharacters: { type: 'number' } }, required: ['urls'] } })
+      : ({ name: tool, inputSchema: { type: 'object', additionalProperties: false, properties: { query: { type: 'string' }, objective: { type: 'string' }, numResults: { type: 'number' } }, required: ['query', 'objective'] } }),
+    callTool: async (server, tool, input) => {
+      await window.__search({ server, tool, input });
+      const required = tool === 'web_fetch_exa' ? ['urls'] : ['query', 'objective'];
+      const missing = required.filter(k => input[k] == null || input[k] === '');
+      if (missing.length) { const e = new Error('Missing required: ' + missing.join(', ')); e.code = 'tool_error'; throw e; }
+      return { content: [{ type: 'text', text: EXA_TEXT }], payload: EXA_TEXT };
+    },
   };
   const caps = { sample, db, mcp, user: { id: async () => 'viewer-1' }, downloads: { save: async (r) => { await window.__download({ filename: r.filename, size: r.data.length }); return { status: 'saved' }; } } };
   window.claude = { use: async (n) => caps[n] ?? null };
@@ -120,6 +133,7 @@ const fakeRuntime = () => {
   check('independent opening: all six cards answered', await page.evaluate(() => [1, 2, 3, 4, 5, 6].every(n => document.body.textContent.includes(`Provocation from agent ${n}.`))));
   check('master call: named Sonnet 5.5 + default tier, no cache', calls.some(c => c.model === 'claude-sonnet-5-5' && c.tier === 'default' && c.cache === false));
   check('News Mode searched Exa with the topic', searches.some(x => x.server === 'Exa' && x.tool === 'web_search_exa' && /four-day week/.test(x.input.query) && x.input.numResults), JSON.stringify(searches[0]));
+  check('News Mode sent Exa the required objective', searches.some(x => x.tool === 'web_search_exa' && /recent/i.test(x.input.objective || '')), JSON.stringify(searches[0]));
   check('live web results reached the debate prompt', calls.some(c => c.liveCtx));
 
   // Phase 2: stances on cards, convergence check after the round, friction on request
@@ -147,6 +161,9 @@ const fakeRuntime = () => {
   check('synthesis rendered', true);
   check('synth asked for Opus 5.5 at high effort', calls.some(c => c.model === 'claude-opus-5-5' && c.tier === 'complex' && c.effort === 'high'), calls.map(c => c.model).join(','));
   check('fact-check got the web_search tool', calls.some(c => c.hasTools));
+  check('fact-check also got read_pages (web_fetch_exa declared)', calls.some(c => (c.toolNames || []).includes('read_pages')), JSON.stringify(calls.filter(c => c.toolNames).map(c => c.toolNames)));
+  check('fact-check search passed the model\'s objective to Exa', searches.some(x => x.tool === 'web_search_exa' && x.input.objective === 'pull the pilot retention rate'));
+  check('read_pages fetched https URLs only', searches.some(x => x.tool === 'web_fetch_exa' && JSON.stringify(x.input.urls) === JSON.stringify(['https://example.org/four-day-week'])), JSON.stringify(searches.filter(x => x.tool === 'web_fetch_exa').map(x => x.input)));
   check('JSON format instruction appended', calls.some(c => c.wantsJson));
   check('synthesis received the tracked stances', calls.some(c => c.stances && c.model === 'claude-opus-5-5'));
   const telemetry = await page.evaluate(() => document.body.textContent);

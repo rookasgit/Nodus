@@ -74,10 +74,10 @@ The same app also builds as a claude.ai artifact that runs on the viewer's own C
 npm run build:claude   # outputs dist-claude/
 ```
 
-Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user`, `downloads` and `mcp` capabilities (`mcp: {servers: [{server: "Exa", tools: ["web_search_exa"]}]}`).
+Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user`, `downloads` and `mcp` capabilities (`mcp: {servers: [{server: "Exa", tools: ["web_search_exa", "web_fetch_exa"]}]}`).
 
 - **Models:** Fast, Balanced and Deep map to Claude Haiku 5.5, Claude Sonnet 5.5 and Claude Opus 5.5. If a viewer's plan can't use one, Claude answers on the matching tier instead, and the Synthesizer's telemetry shows which model actually answered.
-- **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Without it, News Mode shows "CONNECT EXA", agents answer from model knowledge, and Check Facts says it checked against the model's own knowledge, with no web search.
+- **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Each search sends Exa a query plus the `objective` its tool requires (what to rank first, what to pull out): News Mode asks for recent reporting, fact checks for primary sources. Fact checks also get a `read_pages` tool (`web_fetch_exa`) to read a cited page in full when the excerpts don't settle a claim. Without the connector, News Mode shows "CONNECT EXA", agents answer from model knowledge, and Check Facts says it checked against the model's own knowledge, with no web search.
 - **Not in this build:** infographic image generation. Token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
 
 ---

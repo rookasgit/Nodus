@@ -226,7 +226,8 @@ export async function fetchLiveContext(userPrompt: string): Promise<string> {
   if (!AI_FEATURES.webSearch) return "";
   if (IS_CLAUDE_ARTIFACT) {
     // Claude build: live results from the viewer's Exa connector.
-    const r = await webSearch(userPrompt, 8);
+    const r = await webSearch(userPrompt, 8, undefined,
+      'Rank the most recent reporting and primary sources first (the last few weeks where they exist); exclude undated evergreen explainers. Pull what changed, the dates, the figures and who said them.');
     if (!r) return "";
     const today = new Date().toISOString().slice(0, 10);
     return `Live web search results retrieved ${today} for "${r.query}":\n${r.text}`;

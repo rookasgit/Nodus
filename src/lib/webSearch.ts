@@ -2,7 +2,10 @@
 // access and Claude's `sample` cannot browse, so search goes through the
 // viewer's own Exa connector on claude.ai (free tier, no API key), via the
 // artifact runtime's `mcp` capability. The artifact declares it as
-// {mcp: {servers: [{server: "Exa", tools: ["web_search_exa"]}]}}.
+// {mcp: {servers: [{server: "Exa", tools: ["web_search_exa", "web_fetch_exa"]}]}}.
+//
+// web_search_exa requires an `objective` beside the query (what to rank first and
+// what to pull out). web_fetch_exa reads full pages when search excerpts are too thin.
 //
 // If the viewer has not connected Exa, every function here degrades to "no
 // search" and the UI says how to turn it on.
@@ -10,6 +13,10 @@
 import { IS_CLAUDE_ARTIFACT, useCapability } from './platform';
 
 export const SEARCH_CONNECTOR = { server: 'Exa', tool: 'web_search_exa' } as const;
+export const FETCH_TOOL = 'web_fetch_exa';
+/** Default search objective: Exa ranks by it and pulls what it names into the excerpts. */
+export const DEFAULT_OBJECTIVE =
+  'Rank primary sources first (official data, original reporting, the study or document itself) over aggregators and opinion. Pull exact figures, dates and who said them.';
 export const SEARCH_SETUP_HINT =
   'Web search needs the free Exa connector: on claude.ai open Settings → Connectors, add Exa, then reload Nodus.';
 
@@ -29,7 +36,9 @@ type McpError = { code?: string; message?: string };
 
 const MAX_RESULT_CHARS = 12000;
 let availability: Promise<boolean> | null = null;
-let queryField: Promise<{ query: string; count?: string }> | null = null;
+let fetchAvailable = false;
+type Fields = { query: string; count?: string; objective?: string };
+let queryField: Promise<Fields> | null = null;
 
 /** True when the viewer can run the search connector in this view. */
 export function isWebSearchAvailable(): Promise<boolean> {
@@ -42,7 +51,9 @@ export function isWebSearchAvailable(): Promise<boolean> {
         const { servers } = await mcp.listTools(SEARCH_CONNECTOR.server);
         const server = (servers || []).find((s: any) => s.server === SEARCH_CONNECTOR.server);
         if (!server || server.authStatus === 'needs_reauth') return false;
-        return (server.tools || []).some((t: any) => t.name === SEARCH_CONNECTOR.tool);
+        const names = (server.tools || []).map((t: any) => t.name);
+        fetchAvailable = names.includes(FETCH_TOOL);
+        return names.includes(SEARCH_CONNECTOR.tool);
       } catch {
         return false;
       }
@@ -51,8 +62,13 @@ export function isWebSearchAvailable(): Promise<boolean> {
   return availability;
 }
 
-/** Find the tool's query/count argument names from its schema (asked once). */
-function resolveFields(mcp: any): Promise<{ query: string; count?: string }> {
+/** True when the connector also offers the page reader (call after isWebSearchAvailable). */
+export function isWebFetchAvailable(): boolean {
+  return fetchAvailable;
+}
+
+/** Find the tool's query/count/objective argument names from its schema (asked once). */
+function resolveFields(mcp: any): Promise<Fields> {
   if (!queryField) {
     queryField = (async () => {
       try {
@@ -64,11 +80,13 @@ function resolveFields(mcp: any): Promise<{ query: string; count?: string }> {
           (desc?.inputSchema?.required || []).find((n: string) => props[n]?.type === 'string') ||
           'query';
         const count = names.find((n) => /^(numResults|num_results|count|limit|maxResults|max_results)$/i.test(n));
-        return { query, count };
+        const objective = names.find((n) => /^objective$/i.test(n));
+        return { query, count, objective };
       } catch {
-        // Schema not readable before the viewer allows the connector: use the common name.
+        // Schema not readable before the viewer allows the connector: use Exa's
+        // current names (objective is required there).
         queryField = null;
-        return { query: 'query' };
+        return { query: 'query', count: 'numResults', objective: 'objective' };
       }
     })();
   }
@@ -119,7 +137,7 @@ function payloadText(result: any): string {
 }
 
 /** Run one web search. Resolves null when search is unavailable or fails. */
-export async function webSearch(query: string, numResults = 6, signal?: AbortSignal): Promise<WebSearchResult | null> {
+export async function webSearch(query: string, numResults = 6, signal?: AbortSignal, objective = DEFAULT_OBJECTIVE): Promise<WebSearchResult | null> {
   const q = query.replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!q || !(await isWebSearchAvailable())) return null;
   const mcp = await useCapability<any>('mcp');
@@ -127,6 +145,7 @@ export async function webSearch(query: string, numResults = 6, signal?: AbortSig
   const fields = await resolveFields(mcp);
   const input: Record<string, unknown> = { [fields.query]: q };
   if (fields.count) input[fields.count] = numResults;
+  if (fields.objective) input[fields.objective] = objective.replace(/\s+/g, ' ').trim().slice(0, 1000) || DEFAULT_OBJECTIVE;
   try {
     const result = await mcp.callTool(SEARCH_CONNECTOR.server, SEARCH_CONNECTOR.tool, input, signal ? { signal } : undefined);
     const text = payloadText(result);
@@ -137,6 +156,24 @@ export async function webSearch(query: string, numResults = 6, signal?: AbortSig
       availability = Promise.resolve(false); // stop trying for this view
     }
     console.warn('Web search failed:', err?.code || e, err?.message || '');
+    return null;
+  }
+}
+
+/** Read full pages (https only, up to 3). Resolves null when the reader is unavailable or fails. */
+export async function webFetch(urls: string[], maxCharacters = 4000, signal?: AbortSignal): Promise<WebSearchResult | null> {
+  const list = [...new Set(urls.map((u) => String(u).trim()).filter((u) => u.startsWith('https://')))].slice(0, 3);
+  if (!list.length || !(await isWebSearchAvailable()) || !fetchAvailable) return null;
+  const mcp = await useCapability<any>('mcp');
+  if (!mcp) return null;
+  try {
+    const result = await mcp.callTool(SEARCH_CONNECTOR.server, FETCH_TOOL, { urls: list, maxCharacters }, signal ? { signal } : undefined);
+    const text = payloadText(result);
+    return { query: list.join(' '), text: text.slice(0, MAX_RESULT_CHARS), sources: extractSources(result?.payload, text) };
+  } catch (e) {
+    const err = e as McpError;
+    if (err?.code === 'not_in_manifest' || err?.code === 'not_granted') fetchAvailable = false;
+    console.warn('Page fetch failed:', err?.code || e, err?.message || '');
     return null;
   }
 }
