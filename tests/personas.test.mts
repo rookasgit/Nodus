@@ -55,11 +55,11 @@ for (const role of [...ROLES, ...LAB_ROLES]) {
     const key = `${role.id}/${thinker.id}`;
     const base = thinker.baseInstruction;
     snapshot[key] = base;
-    checkBody(key, base, isLab ? 200 : 110, isLab ? 360 : 330);
+    checkBody(key, base, isLab ? 200 : 110, isLab ? 380 : 380);
     if (isArchetype(thinker.name)) {
       check(`${key}: archetype opens with its name`, base.startsWith(`You are ${thinker.name}.`));
     } else {
-      check(`${key}: framed as a lens with anchor works, not an impersonation`, base.startsWith('You argue from a lens drawn from the published work') && base.includes('(anchor works: ') && base.includes('You are not ') && base.includes('do not quote them unless you are certain of the wording'));
+      check(`${key}: voiced perspective with anchor works, structure and voice`, base.startsWith("You argue from the perspective of ") && base.includes(", drawn from their published work") && base.includes('(anchor works: ') && base.includes('Speak in their voice') && base.includes('do not invent quotations') && base.includes('STRUCTURE: ') && base.includes('VOICE: '));
     }
 
     for (const value of [0, 50, 100]) {
@@ -108,7 +108,7 @@ for (const tf of TASK_FORCES) {
     if (isArchetype(agent.name)) {
       check(`${key}: archetype opens with its name`, card.startsWith(`You are ${agent.name}.\n`));
     } else {
-      check(`${key}: framed as a lens with anchor works`, card.startsWith('You argue from a lens drawn from the published work') && card.includes('(anchor works: ') && card.includes(`You are not ${agent.name}`));
+      check(`${key}: voiced perspective with anchor works`, card.startsWith(`You argue from the perspective of ${agent.name}, drawn from their published work`) && card.includes('(anchor works: ') && card.includes('Speak in their voice'));
     }
   }
 }

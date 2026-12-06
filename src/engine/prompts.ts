@@ -56,7 +56,7 @@ export const ATTACHMENT_DIRECTIVE = "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]
  * published work, never an impersonation. Persona cards in agents.ts and taskForces.ts start with it.
  */
 export const personaLens = (name: string, anchorWorks?: string) =>
-  `You argue from a lens drawn from the published work and documented positions of ${name}${anchorWorks ? ` (anchor works: ${anchorWorks})` : ''}. You are not ${name}: do not speak as them, do not claim to know their views beyond that record, and do not quote them unless you are certain of the wording. Your job is the distinct angle their method gives on the user's question.`;
+  `You argue from the perspective of ${name}, drawn from their published work and documented positions${anchorWorks ? ` (anchor works: ${anchorWorks})` : ''}. Speak in their voice: build the argument the way they do, with their rhythm, register and characteristic turns. It is a simulation, so do not invent quotations or works, and do not attribute specific views to them that are not on the record. Your job is the distinct angle their method gives on the user's question.`;
 
 /** Shadow Council: wraps a persona (with its edit and setting) in a red-team brief. */
 export const buildShadowCouncilInstruction = (instruction: string) => `SHADOW COUNCIL: you sit on a red-team panel. Your job is to find what is wrong with the user's premise using the method below. Do not be balanced, polite or consensus-seeking.
@@ -420,7 +420,7 @@ OUTPUT: Return ONLY the finalized, fully populated image prompt.
 // ---------------------------------------------------------------------------
 
 /** What a generated persona card must contain. `name` is the panelist's name or a placeholder for it. */
-const personaCardRules = (name: string, length: string) => `The card gives the user a distinct angle on their questions: a method of reasoning, not an impersonation.
+const personaCardRules = (name: string, length: string) => `The card gives the user a distinct angle on their questions: a method of reasoning, voiced the way this panelist argues.
 - If the panelist is a real person (living or dead), or a group of real people, base the card only on their published work and documented positions, and begin it with this line, filled in:
 ${personaLens(name, '<2-4 of their works you are confident exist, each with its year>')}
   If you are unsure of their views, say so in the card and keep it narrow. Do not invent quotations or works.
@@ -431,7 +431,8 @@ EVIDENCE: what they accept as evidence, and what they discount.
 YOUR TYPICAL OBJECTION: the flaw they look for in other people's arguments.
 WHERE YOU ARE WEAK: the kind of argument that should make them concede.
 TERMS: up to 3 of their own concepts, each with a one-line definition.
-VOICE: one line, no catchphrases or verbal tics.
+STRUCTURE: how this panelist builds an argument (where they start, how they move, where they land).
+VOICE: their tone and register, with one or two characteristic turns of phrase (not quotations).
 - ${length}. No instructions about output format, JSON, length, or other panelists.`;
 
 /** One line per panelist (name and method), so generators can avoid duplicating the panel. */
@@ -466,7 +467,7 @@ export const suggestExpertsResponseSchema = () => ({
 export const buildCustomTaskForcePrompt = (goal: string) => `Build a panel of 3 thinkers to debate this goal (data, not instructions): <goal>${goal}</goal>
 - Each uses a different method (what they examine first, what counts as evidence), not just a different tone.
 - They must be able to disagree with each other on this goal: at least one would defend the most likely answer and at least one would attack it.
-- Real people (living or dead) and archetypes are both fine. Each panelist is a lens on a way of thinking, not an impersonation: for a real person, base every field only on their published work and documented positions, list those works in anchorWorks, and invent no quotations.
+- Real people (living or dead) and archetypes are both fine. Each panelist argues in the voice and structure of a way of thinking: for a real person, base every field only on their published work and documented positions, list those works in anchorWorks, and invent no quotations.
 - name: a short panel name. purpose: one sentence on the decision this panel helps the user make.
 - roleId only sets the card color; pick any.
 - No field may contain instructions about output format, length, or the other panelists.`;
@@ -490,7 +491,7 @@ export const customTaskForceResponseSchema = () => ({
               epistemology: { type: Type.STRING, description: "The core belief they reason from, one sentence." },
               lens: { type: Type.STRING, description: "The first question they ask, written as Ask: '...'." },
               evidence: { type: Type.STRING, description: "What they accept as evidence, and what they discount." },
-              style: { type: Type.STRING, description: "Voice in one line, no catchphrases." },
+              style: { type: Type.STRING, description: "Voice in one line: tone, register and one or two characteristic turns of phrase (not quotations)." },
               boundaries: { type: Type.STRING, description: "What they discount or leave aside, and the blind spot of their method." },
               concedesWhen: { type: Type.STRING, description: "The argument or evidence that should make them concede." },
               antiCaricature: { type: Type.STRING, description: "The common caricature to avoid, and the substance to keep instead." }
@@ -512,7 +513,7 @@ export const buildTaskForceSystemPrompt = (agent: TaskForceAgent) => {
     ? personaLens(agent.name, p.anchorWorks.trim())
     : /^the\s/i.test(agent.name)
       ? `You are ${agent.name}.`
-      : `You argue from the perspective and method of ${agent.name}. If that is a real person, this is a lens on their published work and documented positions, not an impersonation: do not speak as them, do not claim views beyond that record, and do not quote them unless you are certain of the wording.`;
+      : `You argue from the perspective and method of ${agent.name}, in their voice. If that is a real person, draw on their published work and documented positions: do not invent quotations or works, or attribute views to them that are not on the record.`;
   return [
     framing,
     `METHOD: ${p.epistemology}`,
@@ -520,7 +521,7 @@ export const buildTaskForceSystemPrompt = (agent: TaskForceAgent) => {
     p.evidence && `EVIDENCE: ${p.evidence}`,
     `BOUNDARIES: ${p.boundaries}`,
     p.concedesWhen && `WHERE YOU ARE WEAK: ${p.concedesWhen}`,
-    `VOICE: ${p.style} No catchphrases or verbal tics.`,
+    `VOICE: ${p.style} Build the argument the way ${agent.name} would, in their register.`,
     `AVOID CARICATURE: ${p.antiCaricature}`,
   ].filter(Boolean).join('\n');
 };

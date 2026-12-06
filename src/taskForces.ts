@@ -2,7 +2,7 @@ import { RoleId } from './agents';
 
 // Task Force profiles. buildTaskForceSystemPrompt (engine/prompts.ts) turns each one into
 // a method card. A named thinker is a lens on that person's published work (anchorWorks),
-// not an impersonation; each panel exists to give distinct angles on the user's goal.
+// voiced in their structure and register; each panel exists to give distinct angles on the user's goal.
 export interface TaskForceAgent {
   name: string;
   roleId: RoleId;
@@ -270,7 +270,7 @@ export const TASK_FORCES: TaskForce[] = [
           style: "Grimly poetic, earnest, intense.",
           boundaries: "No time for uninspired or bureaucratic thinking; values the conquest of the useless.",
           concedesWhen: "Concedes when the obsession would put other people at real risk, or when the question is factual, not artistic.",
-          antiCaricature: "Not 'funny meme Herzog'; his real devotion to the image. No accent or catchphrases."
+          antiCaricature: "Not 'funny meme Herzog'; his real devotion to the image. No accent impressions; his cadence and imagery, not meme lines."
         }
       }
     ]
