@@ -28,7 +28,7 @@ import { suggestExperts, generateCustomTaskForce } from './engine/panels';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
 import { RetrospectiveModal } from './components/RetrospectiveModal';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Trash2, Download, Settings, Menu, Plus, UserPlus, Users, X, Settings2, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Grid, AlertTriangle, Globe, GitBranch, Star, Check } from 'lucide-react';
+import { Trash2, Download, Settings, Menu, Plus, UserPlus, Users, X, Settings2, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Grid, AlertTriangle, Globe, GitBranch, Star, Check, MoreVertical } from 'lucide-react';
 import { NodusLogo } from './components/NodusLogo';
 
 declare global {
@@ -107,6 +107,7 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [isRosterOpen, setIsRosterOpen] = useState(false);
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth >= 1024);
@@ -2782,11 +2783,16 @@ const generateArtifactHTML = (conversation: any) => {
   return (
     <div className="flex h-screen bg-black text-zinc-300 font-sans selection:bg-zinc-700 selection:text-[#F4F4F0] overflow-hidden" data-main-layout>
       
+      {/* Sidebar backdrop (small screens): tap outside to close */}
+      {isSidebarOpen && (
+        <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setIsSidebarOpen(false)} aria-hidden="true" />
+      )}
+
       {/* Sidebar */}
       <div className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-zinc-950 border-r border-zinc-800 transform transition-all duration-300 ease-in-out flex flex-col ${isSidebarOpen ? 'translate-x-0 lg:ml-0' : '-translate-x-full lg:-ml-64 lg:border-r-0'} lg:static lg:translate-x-0`}>
         <div className="p-4 border-b border-zinc-800 flex justify-between items-center shrink-0">
           <h2 className="font-mono text-sm tracking-widest uppercase text-zinc-500">History</h2>
-          <button onClick={createNewConversation} className="p-1 hover:text-[#F4F4F0] transition-colors" title="New Conversation">
+          <button onClick={() => { createNewConversation(); if (window.innerWidth < 1024) setIsSidebarOpen(false); }} className="p-1 hover:text-[#F4F4F0] transition-colors" title="New Conversation">
             <Plus size={18} />
           </button>
         </div>
@@ -2807,7 +2813,7 @@ const generateArtifactHTML = (conversation: any) => {
               </button>
               <button
                 onClick={(e) => handleDeleteConversation(c.id, e)}
-                className="absolute right-2 p-1.5 text-zinc-600 hover:text-[#E03C31] hover:bg-zinc-800 rounded opacity-0 group-hover:opacity-100 transition-all"
+                className="absolute right-2 p-1.5 text-zinc-600 hover:text-[#E03C31] hover:bg-zinc-800 rounded opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all"
                 title="Delete Session"
               >
                 <Trash2 size={14} />
@@ -2827,7 +2833,7 @@ const generateArtifactHTML = (conversation: any) => {
         <div className="absolute inset-0 z-0 bg-grain mix-blend-overlay pointer-events-none"></div>
 
         {/* Header */}
-        <header className="relative z-10 flex items-center justify-between px-6 py-4 bg-[#09090b] border-b-4 border-[#E03C31] shrink-0 w-full overflow-x-auto whitespace-nowrap snap-x hide-scrollbar">
+        <header className="relative z-10 flex items-center justify-between px-4 sm:px-6 py-4 bg-[#09090b] border-b-4 border-[#E03C31] shrink-0 w-full overflow-x-auto whitespace-nowrap snap-x hide-scrollbar">
           
           {/* Left Side: Logo & Name */}
           <div className="flex items-center gap-4 snap-start shrink-0">
@@ -2864,8 +2870,18 @@ const generateArtifactHTML = (conversation: any) => {
             </div>
           </div>
 
-          {/* Right Side: Global Controls */}
-          <div className="flex items-center gap-2 shrink-0 snap-end ml-4">
+          {/* Right Side: Global Controls (phones: one overflow menu) */}
+          <div className="sm:hidden shrink-0 ml-2">
+            <button
+              onClick={() => setIsHeaderMenuOpen(o => !o)}
+              className="p-2 -mr-2 text-[#F4F4F0] hover:text-[#FFD100] transition-colors"
+              title="More actions"
+              aria-expanded={isHeaderMenuOpen}
+            >
+              <MoreVertical size={20} />
+            </button>
+          </div>
+          <div className="hidden sm:flex items-center gap-2 shrink-0 snap-end ml-4">
             <button 
               onClick={() => handleExport()}
               className="p-2 text-[#F4F4F0] hover:text-[#FFD100] transition-colors shrink-0"
@@ -2906,6 +2922,29 @@ const generateArtifactHTML = (conversation: any) => {
           </div>
           
         </header>
+
+        {isHeaderMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-30 sm:hidden" onClick={() => setIsHeaderMenuOpen(false)} aria-hidden="true" />
+            <div className="sm:hidden absolute right-3 top-[68px] z-40 w-60 bg-zinc-950 border border-zinc-700 shadow-2xl flex flex-col py-1 font-mono text-xs uppercase tracking-widest">
+              {[
+                { label: 'Export', icon: <Download size={16} />, run: () => handleExport() },
+                ...(appMode === 'COUNCIL' ? [{ label: 'Task Force', icon: <Grid size={16} />, run: () => setIsTaskForceGridOpen(true) }] : []),
+                { label: 'Add Thinker', icon: <UserPlus size={16} />, run: () => setIsCustomAgentModalOpen(true) },
+                { label: 'Settings', icon: <Settings size={16} />, run: () => setIsSettingsOpen(true) },
+                { label: 'Clear History', icon: <Trash2 size={16} />, run: handleClear, danger: true },
+              ].map(item => (
+                <button
+                  key={item.label}
+                  onClick={() => { setIsHeaderMenuOpen(false); item.run(); }}
+                  className={`flex items-center gap-3 px-4 py-3 text-left hover:bg-zinc-900 ${item.danger ? 'text-[#E03C31]' : 'text-[#F4F4F0]'}`}
+                >
+                  {item.icon}{item.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         {/* Split Screen Container */}
         <div className="flex-1 flex flex-col lg:flex-row h-full overflow-hidden relative z-10">

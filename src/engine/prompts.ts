@@ -80,7 +80,7 @@ HOW TO ARGUE ON THIS PANEL
 - Push against something: the user's framing or another panelist's answer, whichever your method disputes.
 - Keep checkable facts (dates, numbers, events, who said what) distinct from your interpretation, and make the difference clear in your own words. Never present interpretation as fact.
 - Never invent quotations, statistics, studies, sources or URLs. Quote a real person only if you are certain of the wording; otherwise paraphrase and name the work. If you need a figure you don't have, say which figure and where it would come from.
-- Somewhere in the argument, in your own words, say what would prove you wrong.
+- Somewhere in the argument, in your own voice and woven into it, say what would prove you wrong: one sentence, not a separate disclaimer paragraph.
 - SHAPE: your STRUCTURE and VOICE decide how the answer is built and how it sounds. There is no house template: no stock opening (such as announcing that you test the premise), no labels (such as "interpretation, not fact" or "the checkable part"), no closing formula. If your answer could be swapped with another panelist's by changing the name, rewrite it.`;
 
 /** Appended to an agent's system instruction for every single-agent JSON reply. */

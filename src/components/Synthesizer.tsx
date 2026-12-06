@@ -260,24 +260,24 @@ export function Synthesizer({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-black text-gray-500 text-[10px] uppercase font-bold">
+            <table className="block md:table w-full text-left text-sm">
+              <thead className="hidden md:table-header-group bg-black text-gray-500 text-[10px] uppercase font-bold">
                 <tr>
                   <th className="p-4 w-32">Agent</th>
                   <th className="p-4 w-24">Verdict</th>
                   <th className="p-4">Claim & Context</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F4F4F0]/10">
+              <tbody className="block md:table-row-group divide-y divide-[#F4F4F0]/10">
                 {data.fact_check?.map((fact, idx) => (
                   <tr
                     key={idx}
-                    className="hover:bg-[#F4F4F0]/5 transition-colors"
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center md:table-row hover:bg-[#F4F4F0]/5 transition-colors"
                   >
-                    <td className="p-4 font-bold text-[#F4F4F0]">
+                    <td className="block md:table-cell px-3 pt-3 md:p-4 font-bold text-[#F4F4F0]">
                       {fact.agent}
                     </td>
-                    <td className="p-4">
+                    <td className="block md:table-cell px-3 pt-3 md:p-4">
                       <span
                         className={`px-2 py-1 text-[10px] font-bold uppercase rounded ${
                           fact.verdict === "VERIFIED"
@@ -290,7 +290,7 @@ export function Synthesizer({
                         {fact.verdict}
                       </span>
                     </td>
-                    <td className="p-4">
+                    <td className="block md:table-cell col-span-2 px-3 pt-2 pb-4 md:p-4">
                       <div className="text-gray-300 mb-1">"{fact.claim}"</div>
                       <div className="text-xs text-gray-500 font-mono">
                         {">>"} {fact.context}
@@ -299,10 +299,10 @@ export function Synthesizer({
                   </tr>
                 ))}
                 {(!data.fact_check || data.fact_check.length === 0) && (
-                  <tr>
+                  <tr className="block md:table-row">
                     <td
                       colSpan={3}
-                      className="p-8 text-center text-gray-600 text-xs uppercase"
+                      className="block md:table-cell p-8 text-center text-gray-600 text-xs uppercase"
                     >
                       [ No Factual Claims Detected for Verification ]
                     </td>
