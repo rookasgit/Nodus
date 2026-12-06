@@ -761,6 +761,10 @@
                       "type": "STRING",
                       "description": "Voice in one line: tone, register and one or two characteristic turns of phrase (not quotations)."
                     },
+                    "structure": {
+                      "type": "STRING",
+                      "description": "How they build an argument: where they start, how they move, where they land."
+                    },
                     "boundaries": {
                       "type": "STRING",
                       "description": "What they discount or leave aside, and the blind spot of their method."
@@ -780,6 +784,7 @@
                     "lens",
                     "evidence",
                     "style",
+                    "structure",
                     "boundaries",
                     "concedesWhen",
                     "antiCaricature"

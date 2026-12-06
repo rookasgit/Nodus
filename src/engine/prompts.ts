@@ -492,11 +492,12 @@ export const customTaskForceResponseSchema = () => ({
               lens: { type: Type.STRING, description: "The first question they ask, written as Ask: '...'." },
               evidence: { type: Type.STRING, description: "What they accept as evidence, and what they discount." },
               style: { type: Type.STRING, description: "Voice in one line: tone, register and one or two characteristic turns of phrase (not quotations)." },
+              structure: { type: Type.STRING, description: "How they build an argument: where they start, how they move, where they land." },
               boundaries: { type: Type.STRING, description: "What they discount or leave aside, and the blind spot of their method." },
               concedesWhen: { type: Type.STRING, description: "The argument or evidence that should make them concede." },
               antiCaricature: { type: Type.STRING, description: "The common caricature to avoid, and the substance to keep instead." }
             },
-            required: ["anchorWorks", "epistemology", "lens", "evidence", "style", "boundaries", "concedesWhen", "antiCaricature"]
+            required: ["anchorWorks", "epistemology", "lens", "evidence", "style", "structure", "boundaries", "concedesWhen", "antiCaricature"]
           }
         },
         required: ["name", "roleId", "profile"]
@@ -521,7 +522,7 @@ export const buildTaskForceSystemPrompt = (agent: TaskForceAgent) => {
     p.evidence && `EVIDENCE: ${p.evidence}`,
     `BOUNDARIES: ${p.boundaries}`,
     p.concedesWhen && `WHERE YOU ARE WEAK: ${p.concedesWhen}`,
-    `STRUCTURE: Build the argument the way ${agent.name} builds one in their own work: where they start, how they move, where they land.`,
+    `STRUCTURE: ${p.structure?.trim() || `Build the argument the way ${agent.name} builds one in their own work: where they start, how they move, where they land.`}`,
     `VOICE: ${p.style}`,
     `AVOID CARICATURE: ${p.antiCaricature}`,
   ].filter(Boolean).join('\n');

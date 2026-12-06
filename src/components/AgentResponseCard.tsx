@@ -46,7 +46,7 @@ export const AgentResponseCard: React.FC<AgentResponseCardProps> = ({ provocatio
   return (
     <div className="flex flex-col gap-4">
       {/* Provocation - Large, Bold, Highly Legible */}
-      <div className="read-prose text-base md:text-sm font-normal text-[#F4F4F0] leading-snug md:leading-tight tracking-tight">
+      <div className="text-[15px] md:text-sm font-normal text-[#F4F4F0] leading-snug md:leading-tight tracking-tight">
         <TypewriterText text={provocation} isTyping={isTyping} isExtractMode={isExtractMode} onExtractText={onExtractText} />
       </div>
 
@@ -69,7 +69,7 @@ export const AgentResponseCard: React.FC<AgentResponseCardProps> = ({ provocatio
             className="overflow-hidden"
           >
             <div 
-              className="read-prose pl-3 md:pl-6 py-2 border-l border-zinc-700 text-[#F4F4F0] text-[15px] md:text-xs leading-relaxed markdown-body"
+              className="pl-3 md:pl-6 py-2 border-l border-zinc-700 text-[#F4F4F0] text-sm md:text-xs leading-relaxed markdown-body"
               style={{ borderLeftColor: agentColor }}
             >
               {isExtractMode && onExtractText ? (

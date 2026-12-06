@@ -166,7 +166,7 @@ export function Synthesizer({
           <h3 className="text-xs font-bold text-[#33FFFF] uppercase tracking-widest mb-4 border-l-2 border-[#33FFFF] pl-3">
             [ 01 ] Final Synthesis
           </h3>
-          <div className="read-prose prose prose-invert prose-lg max-w-none text-gray-300">
+          <div className="prose prose-invert prose-lg max-w-none text-gray-300">
             {isExtractMode && onExtractText ? (
               <ExtractableText
                 text={data.whitepaper_markdown || data.whitepaper || ""}

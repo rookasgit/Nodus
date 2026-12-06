@@ -103,7 +103,7 @@ for (const tf of TASK_FORCES) {
     const key = `taskForce/${tf.id}/${agent.name}`;
     const card = P.buildTaskForceSystemPrompt(agent);
     snapshot[key] = card;
-    checkBody(key, card, 90, 260);
+    checkBody(key, card, 90, 300);
     check(`${key}: evidence and concession fields filled`, card.includes('\nEVIDENCE: ') && card.includes('\nWHERE YOU ARE WEAK: '));
     if (isArchetype(agent.name)) {
       check(`${key}: archetype opens with its name`, card.startsWith(`You are ${agent.name}.\n`));

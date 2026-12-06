@@ -656,6 +656,12 @@ const generateArtifactHTML = (conversation: any) => {
 
         return processedLines.join('\n');
     };
+    // A one-paragraph field rendered inline, for table cells and quotes (no <p> inside <b>/<strong>).
+    const parseMdInline = (mdText: string): string => {
+        const html = parseMdToHtml(mdText).trim();
+        const m = html.match(/^<p class="md-paragraph">((?:(?!<\/?p[ >])[\s\S])*)<\/p>$/);
+        return m ? m[1] : html;
+    };
 
     // Find the original starting question
     const originalUserMsg = conversation.messages?.find((m: any) => m.roleId === 'user');
@@ -793,7 +799,7 @@ const generateArtifactHTML = (conversation: any) => {
               if (synthData.fact_check?.length > 0) {
                 contentHtml += `<h4>Fact Verification Audit</h4><table><thead><tr><th>Agent</th><th>Verdict</th><th>Claim & Source Context</th></tr></thead><tbody>`;
                 synthData.fact_check.forEach((f: any) => {
-                  contentHtml += `<tr><td><strong>${parseMdToHtml(f.agent)}</strong></td><td><strong class="verdict-tag">${parseMdToHtml(f.verdict)}</strong></td><td><b>"${parseMdToHtml(f.claim)}"</b><br/><span class="context-text">>> ${parseMdToHtml(f.context)}</span></td></tr>`;
+                  contentHtml += `<tr><td><strong>${parseMdInline(f.agent)}</strong></td><td><strong class="verdict-tag">${parseMdInline(f.verdict)}</strong></td><td><b>"${parseMdInline(f.claim)}"</b><br/><span class="context-text">${parseMdInline(f.context)}</span></td></tr>`;
                 });
                 contentHtml += `</tbody></table>`;
               }
@@ -823,7 +829,7 @@ const generateArtifactHTML = (conversation: any) => {
               if (synthData.alignment_quotes?.length > 0) {
                 contentHtml += `<h4>Alignment Log</h4>`;
                 synthData.alignment_quotes.forEach((aq: any) => {
-                  contentHtml += `<blockquote><b>[${aq.type.toUpperCase()}]</b> (${aq.agents.join(', ')}):<br/>"${parseMdToHtml(aq.quote)}"</blockquote>`;
+                  contentHtml += `<blockquote><b>[${aq.type.toUpperCase()}]</b> (${aq.agents.join(', ')}):<br/>"${parseMdInline(aq.quote)}"</blockquote>`;
                 });
               }
            } else {
@@ -3187,24 +3193,24 @@ const generateArtifactHTML = (conversation: any) => {
                       animate={{ opacity: 1, scale: 1 }}
                       className="flex flex-col items-center mt-8 gap-4"
                     >
-                      <div className="flex gap-4">
+                      <div className="grid grid-cols-3 gap-2 w-full sm:flex sm:gap-4 sm:w-auto">
                         <button
                           onClick={() => setIsBranchModalOpen(true)}
-                          className="px-8 py-4 bg-zinc-900 border border-[#E03C31]/50 text-[#E03C31] font-mono font-bold uppercase tracking-widest hover:bg-[#E03C31]/20 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-zinc-900 border border-[#E03C31]/50 text-[#E03C31] font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-[#E03C31]/20 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center"
                         >
                           <GitBranch size={18} />
-                          Inject Black Swan
+                          <span><span className="hidden sm:inline">Inject </span>Black Swan</span>
                         </button>
                         <button
                           onClick={handleDebate}
-                          className="px-8 py-4 bg-zinc-900 border border-zinc-700 text-[#F4F4F0] font-mono font-bold uppercase tracking-widest hover:bg-zinc-800 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-zinc-900 border border-zinc-700 text-[#F4F4F0] font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-zinc-800 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2"
                         >
                           <RefreshCw size={18} />
                           Debate
                         </button>
                         <button
                           onClick={() => handleSynthesize('standard')}
-                          className="px-8 py-4 bg-[#F4F4F0] text-black font-mono font-bold uppercase tracking-widest hover:bg-zinc-200 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-[#F4F4F0] text-black font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-zinc-200 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2"
                         >
                           <Download size={18} />
                           Synthesize
@@ -3212,37 +3218,37 @@ const generateArtifactHTML = (conversation: any) => {
                       </div>
                       
                       {/* Pivot Chips */}
-                      <div className="flex gap-6 mt-4">
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                      <div className="flex flex-wrap justify-center gap-3 sm:gap-6 mt-2 sm:mt-4">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('conflict')}
                             className="px-4 py-2 rounded-full border border-[#E03C31]/50 text-[#E03C31] hover:bg-[#E03C31]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Conflict
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "AMPLIFY CONFLICT. Focus strictly on where the agents disagree."
                           </span>
                         </div>
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('consensus')}
                             className="px-4 py-2 rounded-full border border-[#005A9C]/50 text-[#005A9C] hover:bg-[#005A9C]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Consensus
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "FORCE CONSENSUS. Ruthlessly filter out fringe opinions."
                           </span>
                         </div>
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('executive')}
                             className="px-4 py-2 rounded-full border border-[#FFD100]/50 text-[#FFD100] hover:bg-[#FFD100]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Executive
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "EXECUTIVE BRIEF. Format as a cold, bulleted CEO briefing."
                           </span>
                         </div>

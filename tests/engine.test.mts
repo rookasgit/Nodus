@@ -296,7 +296,7 @@ const snapshot: Record<string, any> = {};
   const tf = await generateCustomTaskForce('housing', t.ai);
   snapshot['customTaskForce'] = t.calls[0].payload;
   check('custom task force: goal in prompt, parsed', t.calls[0].payload.contents.includes('<goal>housing</goal>') && tf.name === 'TF');
-  check('custom task force: schema asks for evidence, concession and anchor works', t.calls[0].payload.config.responseSchema.properties.agents.items.properties.profile.required.join() === 'anchorWorks,epistemology,lens,evidence,style,boundaries,concedesWhen,antiCaricature');
+  check('custom task force: schema asks for evidence, structure, concession and anchor works', t.calls[0].payload.config.responseSchema.properties.agents.items.properties.profile.required.join() === 'anchorWorks,epistemology,lens,evidence,style,structure,boundaries,concedesWhen,antiCaricature');
   let threw = false; try { await generateCustomTaskForce('x', fakeAI(() => '').ai); } catch (e: any) { threw = e.message === 'No response from AI'; }
   check('custom task force: empty reply throws', threw);
 }
