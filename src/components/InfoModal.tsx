@@ -28,13 +28,13 @@ export const InfoModal: React.FC<InfoModalProps> = ({ isOpen, onClose }) => {
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between p-4 md:p-6 border-b border-zinc-800/50 shrink-0">
-          <h2 className="text-[#F4F4F0] font-black uppercase tracking-tighter text-xl leading-none">
+        <div className="flex items-center justify-between gap-4 p-4 md:p-6 border-b border-zinc-800/50 shrink-0">
+          <h2 className="text-[#F4F4F0] font-black uppercase tracking-tighter text-lg sm:text-xl leading-none">
             System Architecture
           </h2>
           <button 
             onClick={onClose}
-            className="text-zinc-500 hover:text-[#E03C31] font-mono text-sm uppercase tracking-widest transition-colors"
+            className="shrink-0 text-zinc-500 hover:text-[#E03C31] font-mono text-sm uppercase tracking-widest transition-colors"
           >
             [ Close ]
           </button>

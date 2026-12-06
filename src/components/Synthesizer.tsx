@@ -126,7 +126,7 @@ export function Synthesizer({
     data.alignment_quotes
   ) {
     return (
-      <div className="flex flex-col gap-8 w-full max-w-7xl mx-auto p-6 bg-[#0a0a0a] text-[#F4F4F0] rounded-xl shadow-2xl border border-[#F4F4F0]/10 font-mono">
+      <div className="flex flex-col gap-8 w-full max-w-7xl mx-auto p-3 md:p-6 bg-[#0a0a0a] text-[#F4F4F0] rounded-xl shadow-2xl border border-[#F4F4F0]/10 font-mono">
         {/* Header Section */}
         <div className="border-b border-[#F4F4F0]/20 pb-6 relative mb-8">
           {/* Status Indicator */}
@@ -135,7 +135,7 @@ export function Synthesizer({
           </div>
 
           {/* Title */}
-          <h2 className="text-3xl font-black uppercase tracking-tighter text-[#F4F4F0] mb-2">
+          <h2 className="text-2xl md:text-3xl font-black uppercase tracking-tighter text-[#F4F4F0] mb-2">
             <span className="text-[#BFFF00] mr-4">///</span>
             Synthesizer Dashboard
           </h2>
@@ -260,24 +260,24 @@ export function Synthesizer({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-black text-gray-500 text-[10px] uppercase font-bold">
+            <table className="block md:table w-full text-left text-sm">
+              <thead className="hidden md:table-header-group bg-black text-gray-500 text-[10px] uppercase font-bold">
                 <tr>
                   <th className="p-4 w-32">Agent</th>
                   <th className="p-4 w-24">Verdict</th>
                   <th className="p-4">Claim & Context</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F4F4F0]/10">
+              <tbody className="block md:table-row-group divide-y divide-[#F4F4F0]/10">
                 {data.fact_check?.map((fact, idx) => (
                   <tr
                     key={idx}
-                    className="hover:bg-[#F4F4F0]/5 transition-colors"
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center md:table-row hover:bg-[#F4F4F0]/5 transition-colors"
                   >
-                    <td className="p-4 font-bold text-[#F4F4F0]">
+                    <td className="block md:table-cell px-3 pt-3 md:p-4 font-bold text-[#F4F4F0]">
                       {fact.agent}
                     </td>
-                    <td className="p-4">
+                    <td className="block md:table-cell px-3 pt-3 md:p-4">
                       <span
                         className={`px-2 py-1 text-[10px] font-bold uppercase rounded ${
                           fact.verdict === "VERIFIED"
@@ -290,7 +290,7 @@ export function Synthesizer({
                         {fact.verdict}
                       </span>
                     </td>
-                    <td className="p-4">
+                    <td className="block md:table-cell col-span-2 px-3 pt-2 pb-4 md:p-4">
                       <div className="text-gray-300 mb-1">"{fact.claim}"</div>
                       <div className="text-xs text-gray-500 font-mono">
                         {">>"} {fact.context}
@@ -299,10 +299,10 @@ export function Synthesizer({
                   </tr>
                 ))}
                 {(!data.fact_check || data.fact_check.length === 0) && (
-                  <tr>
+                  <tr className="block md:table-row">
                     <td
                       colSpan={3}
-                      className="p-8 text-center text-gray-600 text-xs uppercase"
+                      className="block md:table-cell p-8 text-center text-gray-600 text-xs uppercase"
                     >
                       [ No Factual Claims Detected for Verification ]
                     </td>
@@ -397,11 +397,16 @@ export function Synthesizer({
         {sessionTokens && (
           <div className="mt-12 border-t border-gray-800 pt-4 text-xs font-mono text-gray-500 tracking-widest uppercase">
             <div className="text-[#F4F4F0] font-bold">[ SYSTEM TELEMETRY ]</div>
-            <div className="flex justify-between mt-2">
+            {IS_CLAUDE_ARTIFACT && (
+              <div className="mt-1 normal-case tracking-normal text-gray-600">
+                Estimated from text length; Claude does not report token counts to artifacts.
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-1 mt-2">
               <span>COUNCIL INPUT (PROMPT): {sessionTokens.agentInput} T</span>
               <span>COUNCIL OUTPUT: {sessionTokens.agentOutput} T</span>
             </div>
-            <div className="flex justify-between mt-1">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-1 mt-1">
               <span>
                 SYNTHESIZER INPUT (CONTEXT): {sessionTokens.synthInput} T
               </span>
@@ -415,7 +420,7 @@ export function Synthesizer({
                   sessionTokens.agentOutput +
                   sessionTokens.synthInput +
                   sessionTokens.synthOutput}{" "}
-                TOKENS
+                {IS_CLAUDE_ARTIFACT ? 'TOKENS (EST.)' : 'TOKENS'}
               </span>
             </div>
           </div>

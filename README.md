@@ -31,7 +31,8 @@ The gap between reading an insight and acting on an insight should be zero milli
 
 ## What Nodus does
 
-- **Multi-agent War Room** — up to 6 locked cognitive personas (Machiavelli, Carl Sagan, Nietzsche, Nick Bostrom, Milton Friedman...) debate your prompt in parallel. Not sequentially. Simultaneously.
+- **Multi-agent War Room** — up to 6 cognitive personas (Machiavelli, Carl Sagan, Nietzsche, Nick Bostrom, Milton Friedman...) debate your prompt in parallel. Not sequentially. Simultaneously.
+  Each persona argues in a thinker's voice and builds the argument the way they do, drawn from their published work: it takes a position you could prove wrong, keeps facts apart from interpretation, invents no quotes or sources, and says somewhere in its argument what would change its mind.
 - **Task Force selector** — curated panels for Career, Life, Product,   Curiosity, Creative. Or Auto-assemble a custom panel from a goal description.
 - **The Gavel** — click any agent's output to force a targeted rebuttal from another agent against that specific statement.
 - **Shadow Council & Black Swan** — inject a disruptive variable, fork the timeline, compare how the panel responds to a paradigm shift.
@@ -75,7 +76,7 @@ npm run build:claude   # outputs dist-claude/
 Publish the files in `dist-claude/` as an artifact with the `sample`, `db`, `user`, `downloads` and `mcp` capabilities (`mcp: {servers: [{server: "Exa", tools: ["web_search_exa"]}]}`).
 
 - **Models:** Fast, Balanced and Deep map to Claude Haiku 5.5, Claude Sonnet 5.5 and Claude Opus 5.5. If a viewer's plan can't use one, Claude answers on the matching tier instead, and the Synthesizer's telemetry shows which model actually answered.
-- **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Without it, News Mode shows "CONNECT EXA" and agents answer from model knowledge.
+- **Web search:** artifacts can't browse, so News Mode and the Grounded Ledger search through the viewer's free [Exa](https://exa.ai) connector (claude.ai → Settings → Connectors → Exa). Without it, News Mode shows "CONNECT EXA", agents answer from model knowledge, and Check Facts says it checked against the model's own knowledge, with no web search.
 - **Not in this build:** infographic image generation. Token counts are estimates. Sessions and settings sync to each viewer's private artifact storage.
 
 ---

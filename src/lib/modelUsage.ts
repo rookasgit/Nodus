@@ -24,6 +24,11 @@ export function recordServedModel(requested: string, served: string) {
   listeners.forEach((l) => l());
 }
 
+/** The current list (tests and non-React callers). */
+export function getServedModels(): ServedModelEntry[] {
+  return entries;
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);

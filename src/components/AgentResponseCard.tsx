@@ -46,14 +46,14 @@ export const AgentResponseCard: React.FC<AgentResponseCardProps> = ({ provocatio
   return (
     <div className="flex flex-col gap-4">
       {/* Provocation - Large, Bold, Highly Legible */}
-      <div className="text-sm md:text-sm font-normal text-[#F4F4F0] leading-tight tracking-tight">
+      <div className="text-[15px] md:text-sm font-normal text-[#F4F4F0] leading-snug md:leading-tight tracking-tight">
         <TypewriterText text={provocation} isTyping={isTyping} isExtractMode={isExtractMode} onExtractText={onExtractText} />
       </div>
 
       {/* Toggle Button - Distinctive Rationale Trigger */}
       <button
         onClick={handleToggleClick}
-        className="text-xs font-mono font-bold uppercase tracking-widest text-zinc-500 hover:text-[#F4F4F0] mt-4 transition-colors w-fit flex items-center gap-2"
+        className="text-xs font-mono font-bold uppercase tracking-widest text-zinc-500 hover:text-[#F4F4F0] mt-1 md:mt-4 py-1 transition-colors w-fit flex items-center gap-2"
       >
         <span>{isExpanded ? '[ - HIDE RATIONALE ]' : '[ + EXPAND RATIONALE ]'}</span>
       </button>
@@ -69,7 +69,7 @@ export const AgentResponseCard: React.FC<AgentResponseCardProps> = ({ provocatio
             className="overflow-hidden"
           >
             <div 
-              className="pl-6 py-2 border-l border-zinc-700 text-[#F4F4F0] text-xs leading-relaxed markdown-body"
+              className="pl-3 md:pl-6 py-2 border-l border-zinc-700 text-[#F4F4F0] text-sm md:text-xs leading-relaxed markdown-body"
               style={{ borderLeftColor: agentColor }}
             >
               {isExtractMode && onExtractText ? (

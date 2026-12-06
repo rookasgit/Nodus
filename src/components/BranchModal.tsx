@@ -1,19 +1,22 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { X, GitBranch, Sparkles, Loader2 } from 'lucide-react';
-import { getAI, withRetry } from '../lib/gemini';
+import { getAI } from '../lib/gemini';
+import { suggestBlackSwan } from '../engine/panels';
+import type { EngineMessage, NameOf } from '../engine/shared';
 import { InfoTooltip } from './InfoTooltip';
-import { MODEL_IDS } from '../models';
 
 interface BranchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onBranch: (scenario: string) => void;
-  context: string;
+  /** The conversation so far, for the scenario generator. */
+  messages: EngineMessage[];
+  nameOf: NameOf;
   onTokenUsage?: (usage: { input: number, output: number }) => void;
 }
 
-export const BranchModal: React.FC<BranchModalProps> = ({ isOpen, onClose, onBranch, context, onTokenUsage }) => {
+export const BranchModal: React.FC<BranchModalProps> = ({ isOpen, onClose, onBranch, messages, nameOf, onTokenUsage }) => {
   const [scenario, setScenario] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -22,31 +25,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({ isOpen, onClose, onBra
   const handleGenerateBlackSwan = async () => {
     setIsGenerating(true);
     try {
-      const prompt = `Based on the following conversation context, suggest a single, high-impact "Black Swan" event or "What If" scenario that would completely disrupt the current consensus or strategy.
-      
-      Context:
-      ${context.substring(0, 5000)}...
-      
-      Output only the scenario description (1-2 sentences). Make it provocative, unexpected, and challenging.`;
-
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: MODEL_IDS.DEEP,
-        contents: prompt,
-      }));
-
-      let fullText = '';
-      for await (const chunk of responseStream) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          setScenario(fullText);
-        }
-        if (chunk.usageMetadata && onTokenUsage) {
-          onTokenUsage({
-            input: chunk.usageMetadata.promptTokenCount || 0,
-            output: chunk.usageMetadata.candidatesTokenCount || 0
-          });
-        }
-      }
+      await suggestBlackSwan(messages, nameOf, getAI(), { onText: setScenario, onUsage: onTokenUsage });
     } catch (error) {
       console.error("Failed to generate scenario:", error);
     } finally {

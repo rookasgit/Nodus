@@ -10,7 +10,9 @@ Nodus is designed to do the opposite.
 
 ## I. Productive Resistance
 
-The War Room runs multiple cognitive personas — Machiavelli, Carl Sagan, Nick Bostrom, Nietzsche — in parallel against the same prompt. They don't take turns. They don't summarize each other. Each operates from a locked epistemic position, and each can target and rebut specific statements made by the others.
+The War Room runs multiple cognitive personas — Machiavelli, Carl Sagan, Nick Bostrom, Nietzsche — in parallel against the same prompt. They don't take turns. They don't summarize each other. Each argues from its own method and standard of evidence, commits to a position it could be shown wrong about, and can target and rebut specific statements made by the others.
+
+Each persona is a simulation built from a thinker's published work: it argues in their voice and builds the argument the way they do. The Curtis persona narrates from an obscure documented episode; the Bostrom persona works through scenarios and probabilities. None is allowed to invent a quote or a position the thinker never held. What matters is the angle each brings to your question, and that no two bring it in the same shape.
 
 The goal isn't to find the right answer faster. It's to stress-test the premise until only what's durable survives. Intellectual friction is the feature, not a side effect to be smoothed over.
 

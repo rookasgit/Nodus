@@ -13,17 +13,22 @@ import { BranchModal } from './components/BranchModal';
 import { EmptyState } from './components/EmptyState';
 import { ExportArtifactBlock } from './components/ExportArtifactBlock';
 import { CanvasEditor, MarginNote } from './components/CanvasEditor';
-import { getAI, withRetry, calculateQueryCost, fetchLiveContext, withStreamTimeout, generateImage, Type } from './lib/gemini';
+import { getAI, fetchLiveContext, generateImage } from './lib/gemini';
 import { MODEL_IDS, migrateModelId } from './models';
 import { AI_FEATURES, IS_CLAUDE_ARTIFACT, saveFile, safeStorage } from './lib/platform';
 import { CloudStore } from './lib/cloudStore';
 import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
-import { extractPartialField, parseAgentResponse, parseSynthesizerResponse } from './lib/streamExtractor';
-import { resilientJSONParse } from './utils/jsonParser';
+import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode, statementText, stripLegacyOutputContract } from './engine/prompts';
+import { TokenUsage, isQuotaError } from './engine/shared';
+import { runOpeningRound, runIndependentOpening, OpeningMode, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
+import { checkFacts } from './engine/factCheck';
+import { synthesize } from './engine/synthesis';
+import { reviewDraft } from './engine/canvas';
+import { suggestExperts, generateCustomTaskForce } from './engine/panels';
 import { SessionManager, SessionRetrospective } from './lib/sessionManager';
 import { RetrospectiveModal } from './components/RetrospectiveModal';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Trash2, Download, Settings, Menu, Plus, UserPlus, Users, X, Settings2, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Grid, AlertTriangle, Globe, GitBranch, Star, Check } from 'lucide-react';
+import { Trash2, Download, Settings, Menu, Plus, UserPlus, Users, X, Settings2, RefreshCw, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Grid, AlertTriangle, Globe, GitBranch, Star, Check, MoreVertical } from 'lucide-react';
 import { NodusLogo } from './components/NodusLogo';
 
 declare global {
@@ -41,18 +46,25 @@ interface FactCheck {
   sources?: { title: string, url: string }[];
 }
 
+type SessionTokens = { agentInput: number; agentOutput: number; synthInput: number; synthOutput: number };
+
 interface Message {
   id: string;
   roleId: string;
   text: string;
   isTyping?: boolean;
+  /** Independent opening: the call is queued and has not streamed yet. */
+  isWaiting?: boolean;
   deepDives?: DeepDive[];
   attachments?: Attachment[];
   factCheck?: FactCheck;
   isDebate?: boolean;
   synthesizerData?: any;
+  synthesisMode?: SynthesisMode;
   fullAnalysis?: string;
   tokenCount?: number;
+  /** Token totals when this synthesis finished, kept so the telemetry survives a reload. */
+  sessionTokens?: SessionTokens;
   imageUrl?: string;
   rebuttals?: {
     id: string;
@@ -87,50 +99,7 @@ interface Conversation {
 
 const STORAGE_KEY = 'the-council-conversations';
 const SETTINGS_KEY = 'the-council-settings';
-
-const DEBATE_FORMAT_RULES: Record<string, string> = {
-  'OPEN': 'Open Debate: Each agent provides their perspective independently.',
-  'OXFORD': 'Oxford-Style: Agents must structure their response analytically, consisting of a clear Opening thesis, a preemptive Rebuttal of opposition, and a strong Closing statement.',
-  'SOCRATIC': 'Socratic Questioning: Agents must act as Socratic questioners. Instead of providing declarative answers, they must ask a series of probing, foundational questions targeting the assumptions in the input.'
-};
-
-const DEBATE_PUSHBACK_RULES: Record<string, string> = {
-  'COLLABORATIVE': 'Pushback Level: Collaborative Synthesis. Agents should seek common ground, emphasize constructive building, and minimize toxic adversariality.',
-  'BALANCED': 'Pushback Level: Balanced. Agents should maintain their persona, disagreeing where natural but remaining objective.',
-  'DEVILS_ADVOCATE': 'Pushback Level: Devil\'s Advocate (Highly Adversarial). Agents must relentlessly attack the weakest points of the premise, showing no mercy and strictly avoiding premature consensus.'
-};
-
-const getDebateRulesStr = (conv: Conversation | null, mode: string | undefined): string => {
-  if (mode !== 'COUNCIL') return '';
-  return `DEBATE CONFIGURATION:
-${DEBATE_FORMAT_RULES[conv?.debateFormat || 'OPEN']}
-${DEBATE_PUSHBACK_RULES[conv?.pushbackLevel || 'BALANCED']}\n\n`;
-};
-
-const INFOGRAPHIC_ARCHITECT_PROMPT = `
-You are an expert AI Prompt Architect specializing in Brutalist and Bauhaus data visualization.
-
-INPUT DATA (Synthesizer Report):
-"[SYNTHESIZER_TEXT]"
-
-YOUR TASK:
-Analyze the Input Data. Extract the 4-5 most critical, distinct, and high-impact conclusions. Populate the following template. Do not change the aesthetic instructions. Ensure text is concise and fitting for a "War Room" dashboard.
-
-TEMPLATE TO POPULATE:
-"A massive, high-order conclusion infographic poster designed with a strict Bauhaus and Brutalist aesthetic. Background: Charcoal Black (#09090b). Layout: Uncompromising geometric grid, sharp edges, solid blocks of neon cyan, industrial yellow, and stark white. No gradients. 
-
-Exact text rendering required (Sans-Serif, Bold):
-- Top Left: 'SYNTHESIS TOPOLOGY: [POSTER_TITLE]'
-- Panel 1 (Top-Left): Headline '[HEADLINE_1]'. Diagram showing [DATA_1A] vs [DATA_1B].
-- Panel 2 (Top-Right): Headline '[HEADLINE_2]'. Radar chart comparing [POLYGON_A] vs [POLYGON_B].
-- Panel 3 (Middle): Headline '[HEADLINE_3]'. Feedback loop: [STEP_A] -> [STEP_B] -> [STEP_C].
-- Panel 4 (Bottom): Headline '[HEADLINE_4]'. Risk matrix cells: [CELL_A] and [CELL_B].
-- Footer: '4K RESOLUTION / SYSTEM STATUS: ONLINE'
-
-The overall effect: A clinical, industrial executive briefing."
-
-OUTPUT: Return ONLY the finalized, fully populated image prompt.
-`;
+const OPENING_MODE_KEY = 'nodus-opening-mode';
 
 export default function App() {
   const [appMode, setAppMode] = useState<'COUNCIL' | 'LAB'>('COUNCIL');
@@ -142,6 +111,8 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [isRosterOpen, setIsRosterOpen] = useState(false);
+  const [isRosterBenchOpen, setIsRosterBenchOpen] = useState(false);
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth >= 1024);
@@ -154,12 +125,16 @@ export default function App() {
   const [showQuotaError, setShowQuotaError] = useState(false);
   const [isExtractMode, setIsExtractMode] = useState(false);
   const [isNewsModeEnabled, setIsNewsModeEnabled] = useState(false);
+  // Opening round: one call per persona (default) or one combined call.
+  const [openingMode, setOpeningMode] = useState<OpeningMode>(() => safeStorage.getItem(OPENING_MODE_KEY) === 'quick' ? 'quick' : 'independent');
   // Claude build: web search works only when the viewer has connected Exa.
   const [webSearchReady, setWebSearchReady] = useState(!IS_CLAUDE_ARTIFACT);
   useEffect(() => {
     if (IS_CLAUDE_ARTIFACT) isWebSearchAvailable().then(setWebSearchReady);
   }, []);
-  const [sessionTokens, setSessionTokens] = useState({ agentInput: 0, agentOutput: 0, synthInput: 0, synthOutput: 0 });
+  const [sessionTokens, setSessionTokens] = useState<SessionTokens>({ agentInput: 0, agentOutput: 0, synthInput: 0, synthOutput: 0 });
+  // Mirrors sessionTokens synchronously so a finished synthesis can snapshot it.
+  const tokensRef = useRef<SessionTokens>(sessionTokens);
   const [pendingInfographicPrompt, setPendingInfographicPrompt] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [canvasText, setCanvasText] = useState('');
@@ -236,11 +211,42 @@ export default function App() {
 
   // Current Gemini models ignore temperature/topP/topK (server.ts strips them), so
   // LAB-mode rigor is carried by the persona prompts rather than a low temperature.
-  const getAgentGenerationConfig = (_baseTemperature: number, useSearch: boolean = false) => {
-    return {
-      ...(useSearch ? { tools: [{ googleSearch: {} }] } : {})
-    };
+  // The agent behind a roleId: a custom or Task Force agent's own definition, else the
+  // role's active thinker (getActiveAgent alone returns the User persona for custom ids).
+  const resolveAgent = (roleId: string, roleSettings: UserSettings, mode: 'COUNCIL' | 'LAB' | undefined) => {
+    if (roleId.startsWith('custom-')) {
+      const ca = customAgents.find(a => a.id === roleId);
+      if (ca) return ca;
+    }
+    return getActiveAgent(roleId, roleSettings, mode);
   };
+
+  // Speaker name in transcripts.
+  const speakerName = (roleId: string, roleSettings: UserSettings, mode: 'COUNCIL' | 'LAB' | undefined) =>
+    resolveAgent(roleId, roleSettings, mode).name;
+
+  // Names of the session's active agents, for the Ledger and synthesis prompts.
+  const getActiveAgentNames = () => activeAgentIds.map(id => {
+    if (id.startsWith('custom-')) {
+      const ca = customAgents.find(a => a.id === id);
+      return ca ? ca.name : id;
+    }
+    const std = allAvailableAgents.find(a => a.id === id);
+    return std ? std.name : id;
+  });
+
+  const addTokens = (delta: Partial<SessionTokens>) => {
+    const t = tokensRef.current;
+    tokensRef.current = {
+      agentInput: t.agentInput + (delta.agentInput || 0),
+      agentOutput: t.agentOutput + (delta.agentOutput || 0),
+      synthInput: t.synthInput + (delta.synthInput || 0),
+      synthOutput: t.synthOutput + (delta.synthOutput || 0),
+    };
+    setSessionTokens(tokensRef.current);
+  };
+  const addAgentUsage = (u: TokenUsage) => addTokens({ agentInput: u.input, agentOutput: u.output });
+  const addSynthUsage = (u: TokenUsage) => addTokens({ synthInput: u.input, synthOutput: u.output });
 
   // Load from local storage on mount
   useEffect(() => {
@@ -264,7 +270,8 @@ export default function App() {
                migratedRoleSettings[key] = { ...migratedRoleSettings[key], model: migrateModelId(migratedRoleSettings[key]?.model) };
              });
            }
-           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => ({ ...ca, model: migrateModelId(ca.model) }));
+           // Older versions stored an output contract inside custom persona texts; the call site owns it now.
+           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => ({ ...ca, model: migrateModelId(ca.model), systemInstruction: stripLegacyOutputContract(ca.systemInstruction || '') }));
            return {
              ...c,
              roleSettings: migratedRoleSettings,
@@ -343,6 +350,20 @@ export default function App() {
       // Doing it only on load is often sufficient, but we can leave it as is for UI stability.
     }
   }, [currentConv]);
+
+  useEffect(() => {
+    // Claude build: browser storage may not persist in the artifact frame
+    if (CloudStore.enabled && !safeStorage.getItem(OPENING_MODE_KEY)) {
+      CloudStore.loadPrefs().then(p => { if (p?.openingMode === 'quick') setOpeningMode('quick'); });
+    }
+  }, []);
+
+  const isFirstOpeningMode = useRef(true);
+  useEffect(() => {
+    if (isFirstOpeningMode.current) { isFirstOpeningMode.current = false; return; }
+    safeStorage.setItem(OPENING_MODE_KEY, openingMode);
+    CloudStore.savePrefs({ openingMode });
+  }, [openingMode]);
 
   // Save settings to local storage
   useEffect(() => {
@@ -433,7 +454,8 @@ export default function App() {
     });
   };
 
-  const moveAgent = (agentId: string, direction: 'left' | 'right') => {
+  /** `visibleIds`: the list the user sees, so a move swaps with the visible neighbour, not a hidden one. */
+  const moveAgent = (agentId: string, direction: 'left' | 'right', visibleIds?: string[]) => {
     if (!currentId || !currentConv) return;
     
     const defaultOrder = [
@@ -448,7 +470,13 @@ export default function App() {
     const index = currentOrder.indexOf(agentId);
     if (index === -1) return;
     
-    const newIndex = direction === 'left' ? index - 1 : index + 1;
+    let newIndex = direction === 'left' ? index - 1 : index + 1;
+    if (visibleIds) {
+      const v = visibleIds.indexOf(agentId);
+      const neighbour = visibleIds[direction === 'left' ? v - 1 : v + 1];
+      if (v === -1 || !neighbour) return;
+      newIndex = currentOrder.indexOf(neighbour);
+    }
     if (newIndex < 0 || newIndex >= currentOrder.length) return;
     
     const newOrder = [...currentOrder];
@@ -644,6 +672,12 @@ const generateArtifactHTML = (conversation: any) => {
 
         return processedLines.join('\n');
     };
+    // A one-paragraph field rendered inline, for table cells and quotes (no <p> inside <b>/<strong>).
+    const parseMdInline = (mdText: string): string => {
+        const html = parseMdToHtml(mdText).trim();
+        const m = html.match(/^<p class="md-paragraph">((?:(?!<\/?p[ >])[\s\S])*)<\/p>$/);
+        return m ? m[1] : html;
+    };
 
     // Find the original starting question
     const originalUserMsg = conversation.messages?.find((m: any) => m.roleId === 'user');
@@ -781,7 +815,7 @@ const generateArtifactHTML = (conversation: any) => {
               if (synthData.fact_check?.length > 0) {
                 contentHtml += `<h4>Fact Verification Audit</h4><table><thead><tr><th>Agent</th><th>Verdict</th><th>Claim & Source Context</th></tr></thead><tbody>`;
                 synthData.fact_check.forEach((f: any) => {
-                  contentHtml += `<tr><td><strong>${parseMdToHtml(f.agent)}</strong></td><td><strong class="verdict-tag">${parseMdToHtml(f.verdict)}</strong></td><td><b>"${parseMdToHtml(f.claim)}"</b><br/><span class="context-text">>> ${parseMdToHtml(f.context)}</span></td></tr>`;
+                  contentHtml += `<tr><td><strong>${parseMdInline(f.agent)}</strong></td><td><strong class="verdict-tag">${parseMdInline(f.verdict)}</strong></td><td><b>"${parseMdInline(f.claim)}"</b><br/><span class="context-text">${parseMdInline(f.context)}</span></td></tr>`;
                 });
                 contentHtml += `</tbody></table>`;
               }
@@ -811,7 +845,7 @@ const generateArtifactHTML = (conversation: any) => {
               if (synthData.alignment_quotes?.length > 0) {
                 contentHtml += `<h4>Alignment Log</h4>`;
                 synthData.alignment_quotes.forEach((aq: any) => {
-                  contentHtml += `<blockquote><b>[${aq.type.toUpperCase()}]</b> (${aq.agents.join(', ')}):<br/>"${parseMdToHtml(aq.quote)}"</blockquote>`;
+                  contentHtml += `<blockquote><b>[${aq.type.toUpperCase()}]</b> (${aq.agents.join(', ')}):<br/>"${parseMdInline(aq.quote)}"</blockquote>`;
                 });
               }
            } else {
@@ -1594,27 +1628,11 @@ const generateArtifactHTML = (conversation: any) => {
     setIsSuggesting(true);
 
     try {
-      const response = await withRetry(() => getAI().models.generateContent({
-        model: MODEL_IDS.DEEP,
-        contents: `The user wants to discuss: "${topic}". Suggest 2 highly specific, niche, or relevant thinkers/personas to analyze this topic. Provide their name, a system instruction for them to act as this persona (around 100 words), and a hex color code that represents their vibe.`,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                systemInstruction: { type: Type.STRING },
-                color: { type: Type.STRING }
-              },
-              required: ["name", "systemInstruction", "color"]
-            }
-          }
-        }
-      }));
-
-      const suggestions = JSON.parse(response.text || '[]');
+      const activeSettings = currentConv?.roleSettings || settings;
+      const panel = activeAgentIds
+        .filter(id => id !== 'user' && id !== 'synthesizer')
+        .map(id => resolveAgent(id, activeSettings, appMode));
+      const suggestions = await suggestExperts(topic, panel, getAI());
       
       updateConv(currentId, c => {
         const newAgents = suggestions.map((s: any) => ({
@@ -1635,32 +1653,11 @@ const generateArtifactHTML = (conversation: any) => {
 
     } catch (error: any) {
       console.error("Failed to suggest experts", error);
-      if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(error)) {
         setShowQuotaError(true);
       }
     }
     setIsSuggesting(false);
-  };
-
-  const buildUserContentsWithAttachments = (prompt: string, contextualMessages: Message[], fallbackAttachments?: Attachment[]) => {
-    let attachments = fallbackAttachments || [];
-    if (!attachments.length) {
-      const userMsg = [...contextualMessages].reverse().find(m => m.roleId === 'user');
-      if (userMsg && userMsg.attachments) attachments = userMsg.attachments;
-    }
-    const parts: any[] = [];
-    if (attachments.length > 0) {
-      attachments.forEach(att => {
-        if (att.data && att.mimeType) {
-          parts.push({
-            inlineData: { mimeType: att.mimeType, data: att.data }
-          });
-        }
-      });
-      parts.push({ text: "\n\n[CRITICAL ANTI-HALLUCINATION DIRECTIVE]: The user has attached files. You MUST NOT hallucinate, infer, or guess any metadata (such as authors, publication dates, publishers, or URLs/links/citations) that are not explicitly and unmistakably written in the provided document text itself. If a piece of metadata is not clearly visible in the extracted text, you MUST state 'Unknown' or omit it entirely. Never generate fake URLs or guess publication dates." });
-    }
-    parts.push({ text: prompt });
-    return [{ role: 'user', parts }];
   };
 
   const handleSend = async (text: string, attachments: Attachment[] = [], overrideId?: string, systemInjection?: string) => {
@@ -1691,26 +1688,6 @@ const generateArtifactHTML = (conversation: any) => {
     const latestConv = conversations.find(c => c.id === targetId) || currentConv;
     const activeSettings = latestConv?.roleSettings || settings;
 
-    // Build context from previous messages to allow continuation
-// LIMIT CONTEXT: Only look at the last 12 messages to save tokens
-const recentMessages = messages.slice(-12); 
-
-let currentContext = recentMessages.map(m => {
-      if (m.roleId === 'user') return `User: ${m.text}`;
-      if (m.roleId === 'synthesizer') return `Synthesizer: ${m.text}`;
-      
-      const agent = getActiveAgent(m.roleId, activeSettings, appMode);
-      let agentName = agent.name;
-      if (m.roleId.startsWith('custom-')) {
-        const ca = customAgents.find(a => a.id === m.roleId);
-        if (ca) agentName = ca.name;
-      }
-      // Use full analysis if available for deeper context
-      return `${agentName}: ${m.fullAnalysis || m.text}`;
-    }).join('\n\n');
-    
-    currentContext += `\n\nUser asked: ${text}\n\n`;
-    
     const defaultOrder = [
       ...currentAgents.map(r => r.id),
       ...(latestConv?.customAgents || []).map(a => a.id)
@@ -1738,12 +1715,14 @@ let currentContext = recentMessages.map(m => {
       agentsToRun = allAvailableAgents;
     }
     
+    const independent = openingMode === 'independent';
     // Add all empty messages to state first
     const agentMessages = agentsToRun.map(agent => ({
       id: uuidv4(),
       roleId: agent.id,
       text: '',
-      isTyping: true
+      isTyping: true,
+      ...(independent ? { isWaiting: true } : {}),
     }));
 
     updateConv(targetId, c => ({
@@ -1751,183 +1730,85 @@ let currentContext = recentMessages.map(m => {
       messages: [...c.messages, ...agentMessages]
     }));
 
-    // --- CONSOLIDATED SINGLE-CALL LOGIC ---
-
-    const rosterString = agentsToRun.map(a => 
-      `Agent ID: "${a.id}"\nName: ${a.name}\nFramework/Persona: ${a.systemInstruction}`
-    ).join('\n\n');
-
-    let effectiveUserPrompt = text;
-    if (liveContext) {
-      effectiveUserPrompt = `CURRENT GLOBAL CONTEXT: \n${liveContext}\n\nUSER PROMPT: ${text}`;
-    }
-
-    const masterPrompt = `
-You are an orchestrator for a high-level Task Force.
-Below is the context and user input.
-
-${getDebateRulesStr(latestConv, appMode)}CONTEXT/DOCUMENT:
-${effectiveUserPrompt}
-
-PREVIOUS DISCUSSION:
-${currentContext}
-
-I need the following experts to analyze this:
-${rosterString}
-
-CRITICAL: You must generate a distinct response for EACH agent listed above.
-Do not let their perspectives bleed together.
-Return ONLY a valid JSON object with the following structure:
-{
-  "responses": [
-    { "agentId": "uuid-1", "full_analysis": "...", "provocation": "..." },
-    { "agentId": "uuid-2", "full_analysis": "...", "provocation": "..." }
-  ]
-}
-    `;
-
-    const parts: any[] = [];
-    if (attachments && attachments.length > 0) {
-      attachments.forEach(att => {
-        parts.push({
-          inlineData: {
-            mimeType: att.mimeType,
-            data: att.data
-          }
-        });
-      });
-    }
-    parts.push({ text: masterPrompt });
-
-    // SEARCH LOGIC:
-    // Lab Agents: ALWAYS use search.
-    // Council Agents: Use search ONLY if newsMode is enabled.
-    const useSearch = appMode === 'LAB' || (appMode === 'COUNCIL' && isNewsModeEnabled);
-
-    const config: any = {
-        systemInstruction: systemInjection 
-          ? `You are the Task Force Orchestrator. ${systemInjection}` 
-          : "You are the Task Force Orchestrator. Your job is to simulate multiple distinct personas analyzing the same input simultaneously.",
-        ...getAgentGenerationConfig(appMode === 'LAB' ? 0.1 : 0.7, useSearch),
+    const openingInput = {
+      agents: agentsToRun,
+      text,
+      attachments,
+      liveContext,
+      // LIMIT CONTEXT: Only look at the last 12 messages to save tokens
+      history: messages.slice(-12),
+      nameOf: (roleId: string) => speakerName(roleId, activeSettings, appMode),
+      debateRules: getDebateRulesStr(latestConv, appMode),
+      // Lab agents: always search. Council agents: only with News Mode.
+      useSearch: appMode === 'LAB' || (appMode === 'COUNCIL' && isNewsModeEnabled),
+      systemInjection,
     };
 
-    if (useSearch) {
-       config.systemInstruction += "\n\nIMPORTANT: You have access to Google Search. Use it to find current data. You MUST still output valid JSON format.";
-       // When using search, we CANNOT use responseMimeType: 'application/json'
-       // We rely on the system instruction and the resilient parser.
-    } else {
-       // Strict JSON mode for non-search agents
-       config.responseMimeType = "application/json";
-       config.responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          responses: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                agentId: { type: Type.STRING },
-                full_analysis: { type: Type.STRING },
-                provocation: { type: Type.STRING }
-              },
-              required: ["agentId", "full_analysis", "provocation"]
-            }
-          }
+    if (independent) {
+      // One call per persona; each card streams, finishes or fails on its own.
+      const cardId = (roleId: string) => agentMessages.find(am => am.roleId === roleId)?.id;
+      const updateCard = (roleId: string, patch: Partial<Message>) => updateConv(targetId, c => ({
+        ...c,
+        messages: c.messages.map(msg => msg.id === cardId(roleId) ? { ...msg, ...patch } : msg)
+      }));
+      await runIndependentOpening(openingInput, getAI(), {
+        onAgentStart: (roleId) => updateCard(roleId, { isWaiting: false }),
+        onAgentText: (roleId, p) => updateCard(roleId, { text: p.text, fullAnalysis: p.fullAnalysis }),
+        onAgentDone: (roleId, { provocation, fullAnalysis }) => updateCard(roleId, {
+          text: provocation || fullAnalysis, fullAnalysis, isTyping: false, isWaiting: false,
+        }),
+        onAgentError: (roleId, error) => {
+          if (isQuotaError(error)) setShowQuotaError(true);
+          updateCard(roleId, { text: isQuotaError(error) ? '[Connection lost]' : '[Analysis Failed]', fullAnalysis: undefined, isTyping: false, isWaiting: false });
         },
-        required: ["responses"]
-      };
+        onUsage: addAgentUsage,
+      });
+      setIsProcessing(false);
+      return;
     }
 
-    // Use the agents' model when they all share one, otherwise the balanced default
-    const selectedModels = new Set(agentsToRun.map(a => a.model).filter(Boolean));
-    const modelName = selectedModels.size === 1 ? (agentsToRun[0].model || MODEL_IDS.BALANCED) : MODEL_IDS.BALANCED;
-    
-    let success = false;
-    let attempts = 0;
+    // Quick opening: one combined "Task Force Orchestrator" call writes every agent's reply.
+    const result = await runOpeningRound(openingInput, getAI(), { onUsage: addAgentUsage });
 
-    while (!success && attempts < 3) {
-      attempts++;
-      try {
-        const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: modelName,
-          contents: { parts },
-          config
-        }));
-
-        let fullText = '';
-        let inputTokens = 0;
-        let outputTokens = 0;
-
-        for await (const chunk of withStreamTimeout(responseStream)) {
-          if (chunk.text) {
-            fullText += chunk.text;
+    if (result.status === 'ok') {
+      // Fan-out updates
+      updateConv(targetId, c => ({
+        ...c,
+        messages: c.messages.map(msg => {
+          const response = result.responses.find((r: any) => r.agentId === msg.roleId);
+          if (response && agentMessages.some(am => am.id === msg.id)) {
+            return {
+              ...msg,
+              text: response.provocation || response.full_analysis,
+              fullAnalysis: response.full_analysis,
+              isTyping: false
+            };
           }
-          if (chunk.usageMetadata) {
-            inputTokens = chunk.usageMetadata.promptTokenCount || 0;
-            outputTokens = chunk.usageMetadata.candidatesTokenCount || 0;
-          }
-        }
-
-        setSessionTokens(prev => ({
-          ...prev,
-          agentInput: prev.agentInput + inputTokens,
-          agentOutput: prev.agentOutput + outputTokens
-        }));
-
-        const parsed = resilientJSONParse(fullText);
-        
-        if (parsed && parsed.responses && Array.isArray(parsed.responses)) {
-          success = true;
-          // Fan-out updates
-          updateConv(targetId, c => ({
-            ...c,
-            messages: c.messages.map(msg => {
-              const response = parsed.responses.find((r: any) => r.agentId === msg.roleId);
-              if (response && agentMessages.some(am => am.id === msg.id)) {
-                return {
-                  ...msg,
-                  text: response.provocation || response.full_analysis,
-                  fullAnalysis: response.full_analysis,
-                  isTyping: false
-                };
-              }
-              return msg;
-            })
-          }));
-          break;
-        } else {
-          console.error(`Failed to parse master response (Attempt ${attempts}):`, fullText);
-          if (attempts >= 3) {
-            // Fallback: Mark all as failed
-            updateConv(targetId, c => ({
-              ...c,
-              messages: c.messages.map(msg => 
-                agentMessages.some(am => am.id === msg.id) 
-                  ? { ...msg, text: '[Analysis Failed - Invalid JSON]', isTyping: false } 
-                  : msg
-              )
-            }));
-          }
-        }
-
-      } catch (error: any) {
-        console.error(`Master call failed (Attempt ${attempts}):`, error);
-        
-        if (attempts >= 3 || error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
-          if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
-            setShowQuotaError(true);
-          }
-          updateConv(targetId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              agentMessages.some(am => am.id === msg.id) 
-                ? { ...msg, text: '[Connection lost]', isTyping: false } 
-                : msg
-            )
-          }));
-          break;
-        }
+          return msg;
+        })
+      }));
+    } else if (result.status === 'invalid') {
+      // Fallback: Mark all as failed
+      updateConv(targetId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          agentMessages.some(am => am.id === msg.id)
+            ? { ...msg, text: '[Analysis Failed - Invalid JSON]', isTyping: false }
+            : msg
+        )
+      }));
+    } else {
+      if (isQuotaError(result.error)) {
+        setShowQuotaError(true);
       }
+      updateConv(targetId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          agentMessages.some(am => am.id === msg.id)
+            ? { ...msg, text: '[Connection lost]', isTyping: false }
+            : msg
+        )
+      }));
     }
 
     setIsProcessing(false);
@@ -1940,7 +1821,7 @@ Return ONLY a valid JSON object with the following structure:
     if (!targetMsg) return;
 
     const activeSettings = currentConv?.roleSettings || settings;
-    const attacker = getActiveAgent(attackingAgentId, activeSettings, appMode);
+    const attacker = resolveAgent(attackingAgentId, activeSettings, appMode);
     
     // Create rebuttal entry
     const rebuttalId = uuidv4();
@@ -1960,48 +1841,20 @@ Return ONLY a valid JSON object with the following structure:
     }));
 
     try {
-      const prompt = `You are ${attacker.name}. Target statement by ${targetAgentId}: '${targetMsg.text}'. TASK: Attack this specific statement. Find the logical fallacy or risk. Dismantle it in one sharp paragraph (under 60 words).`;
-      
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: attacker.model || MODEL_IDS.BALANCED,
-        contents: prompt,
-        config: {
-          systemInstruction: attacker.systemInstruction,
-          ...getAgentGenerationConfig(0.7)
-        }
-      }));
-
-      let inputTokens = 0;
-      let outputTokens = 0;
-
-      let fullText = '';
-      for await (const chunk of withStreamTimeout(responseStream)) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              msg.id === messageId ? {
-                ...msg,
-                rebuttals: (msg.rebuttals || []).map(r => 
-                  r.id === rebuttalId ? { ...r, text: fullText } : r
-                )
-              } : msg
-            )
-          }));
-        }
-        
-        if (chunk.usageMetadata) {
-          inputTokens = chunk.usageMetadata.promptTokenCount || 0;
-          outputTokens = chunk.usageMetadata.candidatesTokenCount || 0;
-        }
-      }
-
-      setSessionTokens(prev => ({
-        ...prev,
-        agentInput: prev.agentInput + inputTokens,
-        agentOutput: prev.agentOutput + outputTokens
-      }));
+      await streamRebuttal({ attacker, targetName: speakerName(targetAgentId, activeSettings, appMode), targetText: statementText(targetMsg.text, targetMsg.fullAnalysis, 1500) }, getAI(), {
+        onText: (fullText) => updateConv(currentId, c => ({
+          ...c,
+          messages: c.messages.map(msg =>
+            msg.id === messageId ? {
+              ...msg,
+              rebuttals: (msg.rebuttals || []).map(r =>
+                r.id === rebuttalId ? { ...r, text: fullText } : r
+              )
+            } : msg
+          )
+        })),
+        onUsage: addAgentUsage,
+      });
 
       updateConv(currentId, c => ({
         ...c,
@@ -2034,6 +1887,60 @@ Return ONLY a valid JSON object with the following structure:
 
 
 
+  // The round a synthesis belongs to: its user message and the replies before it.
+  // With an id not in the list (a synthesis about to be added), the latest round.
+  const getSynthesisRound = (synthId: string) => {
+    let end = messages.findIndex(m => m.id === synthId);
+    if (end === -1) end = messages.length;
+    let start = end - 1;
+    while (start >= 0 && messages[start].roleId !== 'user') start--;
+    return { userMsg: messages[start] as Message | undefined, agentMessages: messages.slice(start + 1, end), roundMessages: messages.slice(Math.max(start, 0), end) };
+  };
+
+  // Streams a synthesis into message `synthId`; new syntheses, retries and corrections all use it.
+  const runSynthesis = async (synthId: string, mode: SynthesisMode, round: ReturnType<typeof getSynthesisRound>, corrections?: { feedback: string; previousFacts: any[] }) => {
+    if (!currentId) throw new Error('No session');
+    const sessionId = currentId;
+    const { synthesizerData, fullText } = await synthesize({
+      mode,
+      userText: round.userMsg?.text || '',
+      agentMessages: round.agentMessages,
+      nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
+      activeAgentNames: getActiveAgentNames(),
+      taskForcePurpose,
+      synthAgent: getActiveAgent('synthesizer', activeSettings, appMode),
+      roundMessages: round.roundMessages,
+      corrections,
+    }, getAI(), {
+      onFactCheckSources: (sources) => updateConv(sessionId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === synthId ? {
+            ...msg,
+            factCheck: {
+              ...msg.factCheck,
+              sources
+            } as FactCheck
+          } : msg
+        )
+      })),
+      onText: (text) => updateConv(sessionId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === synthId ? { ...msg, text } : msg
+        )
+      })),
+      onUsage: addSynthUsage,
+    });
+    updateConv(sessionId, c => ({
+      ...c,
+      messages: c.messages.map(msg =>
+        msg.id === synthId ? { ...msg, isTyping: false, synthesizerData, sessionTokens: { ...tokensRef.current } } : msg
+      )
+    }));
+    return { synthesizerData, fullText };
+  };
+
   const handleRetry = async (messageId: string) => {
     if (!currentId) return;
     
@@ -2053,213 +1960,10 @@ Return ONLY a valid JSON object with the following structure:
       }));
 
       try {
-        const lastUserIndex = [...messages].reverse().findIndex(m => m.roleId === 'user');
-        // We need to exclude the failed synth message itself from context
-        const relevantMessages = (lastUserIndex !== -1 ? messages.slice(messages.length - 1 - lastUserIndex) : messages)
-          .filter(m => m.id !== messageId);
-        
-        const context = relevantMessages.map(m => {
-          let agentName = getActiveAgent(m.roleId, currentConv?.roleSettings || settings, currentConv?.mode).name;
-          if (m.roleId.startsWith('custom-')) {
-            const ca = customAgents.find(a => a.id === m.roleId);
-            if (ca) agentName = ca.name;
-          }
-          return `${agentName}: ${m.fullAnalysis || m.text}`;
-        }).join('\n\n');
-        
-        // -----------------------------------------------------------------------
-        // STEP 1: Standalone Fact Checker (Linear Pipeline)
-        // -----------------------------------------------------------------------
-        let factCheckerResults: any[] = [];
-        try {
-          const activeAgentNames = activeAgentIds.map(id => {
-            if (id.startsWith('custom-')) {
-              const ca = customAgents.find(a => a.id === id);
-              return ca ? ca.name : id;
-            }
-            const std = allAvailableAgents.find(a => a.id === id);
-            return std ? std.name : id;
-          }).join(', ');
-          const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-            model: MODEL_IDS.BALANCED,
-            contents: buildUserContentsWithAttachments(`You are a Grounded Ledger Auditor for a debate between AI personas.
-            The following analytical operatives generated this data: ${activeAgentNames}.
-            
-            Context (Previous Arguments):
-            ${context}
-
-            Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.
-
-            IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a \`\`\`json markdown block. Do not concatenate words together. Ensure proper spacing between words.
-
-            Use this schema:
-            [\n  {\n    "agent": "Name",\n    "claim": "The data point...",\n    "verdict": "VERIFIED" | "DEBUNKED" | "NEEDS CONTEXT",\n    "context": "Actual real-world data from search"\n  }\n]`, relevantMessages),
-            config: {
-              tools: [{ googleSearch: {} }],
-              ...getAgentGenerationConfig(0.2, true)
-            }
-          }));
-          
-          let parsedResults = resilientJSONParse(factCheckResponse.text || '[]') || [];
-          factCheckerResults = parsedResults.filter((f: any) => !f.agent?.toLowerCase().includes('empiricist'));
-
-          // Extract grounding metadata (sources)
-          const groundingMetadata = factCheckResponse.candidates?.[0]?.groundingMetadata;
-          const sources = groundingMetadata?.groundingChunks?.map((chunk: any) => ({
-            title: chunk.web?.title || 'Source',
-            url: chunk.web?.uri
-          })).filter((s: any) => s.url) || [];
-
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              msg.id === messageId ? { 
-                ...msg, 
-                factCheck: { 
-                  ...msg.factCheck,
-                  sources: sources as { title: string, url: string }[] 
-                } as FactCheck
-              } : msg
-            )
-          }));
-
-        } catch (fcError) {
-          console.error("Fact check step failed:", fcError);
-          // Continue without fact check results if it fails
-        }
-
-        // -----------------------------------------------------------------------
-        // STEP 2: Synthesizer (With Injected Facts)
-        // -----------------------------------------------------------------------
-        const activeAgentNames = activeAgentIds.map(id => {
-          if (id.startsWith('custom-')) {
-            const ca = customAgents.find(a => a.id === id);
-            return ca ? ca.name : id;
-          }
-          const std = allAvailableAgents.find(a => a.id === id);
-          return std ? std.name : id;
-        }).join(', ');
-        let prompt = `Synthesize the following discussion generated by these analytical operatives: ${activeAgentNames}\n\n${context}\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: ${JSON.stringify(factCheckerResults)}\n\nSynthesize these perspectives into a higher-order conclusion. You must also generate a 'radar_data' array for a 5-axis chart: ["Pragmatism", "Ethics", "Innovation", "Feasibility", "Risk"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
-        
-        if (taskForcePurpose) {
-          prompt = `You are moderating a curated panel. The specific goal of this session is: ${taskForcePurpose}. When you generate your final 3 provocative questions (suggested_next_questions), they MUST NOT be generic. They must be aggressively tailored to help the user achieve this specific goal using the friction you just observed between the agents.\n\n${prompt}`;
-        }
-
-        const activeSynth = getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode);
-        
-        const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: activeSynth.model || MODEL_IDS.DEEP,
-          contents: buildUserContentsWithAttachments(prompt, relevantMessages),
-          config: {
-            systemInstruction: activeSynth.systemInstruction,
-            ...getAgentGenerationConfig(0.5),
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                radar_data: {
-                  type: Type.ARRAY,
-                  description: "5 fixed axes: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk']. For each axis, provide a score (1-10) for every agent.",
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      axis: { type: Type.STRING, enum: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk'] },
-                      agent_scores: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                             agent: { type: Type.STRING },
-                             score: { type: Type.NUMBER }
-                          },
-                          required: ["agent", "score"]
-                        }
-                      }
-                    },
-                    required: ["axis", "agent_scores"]
-                  }
-                },
-                heatmap_summary: { type: Type.STRING, description: "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap." },
-              heatmap_data: {
-                  type: Type.ARRAY,
-                  description: "A flat array of objects representing the alignment score between every pair of agents.",
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      agent1: { type: Type.STRING },
-                      agent2: { type: Type.STRING },
-                      score: { type: Type.NUMBER, description: "Alignment score between -1.0 (friction) and 1.0 (consensus)" }
-                    },
-                    required: ["agent1", "agent2", "score"]
-                  }
-                },
-                alignment_quotes: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      agents: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      type: { type: Type.STRING, enum: ["friction", "consensus"] },
-                      quote: { type: Type.STRING }
-                    },
-                    required: ["agents", "type", "quote"]
-                  }
-                },
-                suggested_next_questions: {
-                  type: Type.ARRAY,
-                  description: "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-                  items: { type: Type.STRING }
-                },
-                whitepaper_markdown: { type: Type.STRING }
-              },
-              required: ["radar_data", "heatmap_summary", "heatmap_data", "alignment_quotes", "suggested_next_questions", "whitepaper_markdown"]
-            },
-          },
-        }));
-
-        let fullText = '';
-        for await (const chunk of withStreamTimeout(responseStream)) {
-          if (chunk.text) {
-            fullText += chunk.text;
-            updateConv(currentId, c => ({
-              ...c,
-              messages: c.messages.map(msg => 
-                msg.id === messageId ? { ...msg, text: fullText } : msg
-              )
-            }));
-          }
-        }
-        
-        const synthesizerData = parseSynthesizerResponse(fullText);
-        
-        // Transform radar_data if present
-        if (synthesizerData && synthesizerData.radar_data && Array.isArray(synthesizerData.radar_data)) {
-          synthesizerData.radar_data = synthesizerData.radar_data.map((item: any) => {
-            const newItem: any = { axis: item.axis };
-            if (Array.isArray(item.agent_scores)) {
-              item.agent_scores.forEach((score: any) => {
-                newItem[score.agent] = score.score;
-              });
-            }
-            return newItem;
-          });
-        }
-        
-        // Inject the pre-calculated fact check results into the final data object
-        if (synthesizerData) {
-          synthesizerData.fact_check = factCheckerResults;
-        }
-        
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg => 
-            msg.id === messageId ? { ...msg, isTyping: false, synthesizerData } : msg
-          )
-        }));
-
+        await runSynthesis(messageId, targetMsg.synthesisMode || 'standard', getSynthesisRound(messageId));
       } catch (error: any) {
         console.error('Error retrying synthesis:', error);
-        if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+        if (isQuotaError(error)) {
           setShowQuotaError(true);
         }
         updateConv(currentId, c => ({
@@ -2282,11 +1986,7 @@ Return ONLY a valid JSON object with the following structure:
       }));
 
       try {
-        const agent = getActiveAgent(targetMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
-        if (targetMsg.roleId.startsWith('custom-')) {
-          const ca = customAgents.find(a => a.id === targetMsg.roleId);
-          if (ca) Object.assign(agent, ca);
-        }
+        const agent = resolveAgent(targetMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
 
         // Reconstruct context
         // Find the user message that triggered this batch
@@ -2299,98 +1999,37 @@ Return ONLY a valid JSON object with the following structure:
           throw new Error('Could not find original user prompt');
         }
 
-        // Construct context from history up to the user message
-        const contextMessages = previousMessages.filter(m => m.id !== lastUserMsg.id); // Everything before the prompt
-        const currentContext = contextMessages.map(m => {
-          let agentName = getActiveAgent(m.roleId, currentConv?.roleSettings || settings, currentConv?.mode).name;
-          if (m.roleId.startsWith('custom-')) {
-            const ca = customAgents.find(a => a.id === m.roleId);
-            if (ca) agentName = ca.name;
-          }
-          return `${agentName}: ${m.fullAnalysis || m.text}`;
-        }).join('\n\n');
+        // Context: everything before the prompt
+        const contextMessages = previousMessages.filter(m => m.id !== lastUserMsg.id);
 
-        const prompt = `${getDebateRulesStr(currentConv, currentConv?.mode)}Topic: ${lastUserMsg.text}\n\nPrevious thoughts from the council:\n${currentContext}\n\nNow, provide your perspective on the topic, maintaining your persona and reacting to the previous thoughts if relevant.`;
-
-        const config: any = {
-            systemInstruction: agent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
-            ...getAgentGenerationConfig(0.7, agent.useSearch),
-        };
-
-        // Only use JSON mode if NOT using search (Gemini API limitation)
-        if (!agent.useSearch) {
-          config.responseMimeType = "application/json";
-          config.responseSchema = {
-            type: Type.OBJECT,
-            properties: {
-              full_analysis: {
-                type: Type.STRING,
-                description: "A deep, multi-paragraph analysis from the persona's worldview."
-              },
-              provocation: {
-                type: Type.STRING,
-                description: "A single, punchy, provocative sentence summarizing the core insight."
-              }
-            },
-            required: ["full_analysis", "provocation"]
-          };
-        }
-
-        const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: agent.model || MODEL_IDS.BALANCED,
-          contents: buildUserContentsWithAttachments(prompt, previousMessages, lastUserMsg.attachments),
-          config,
-        }));
-
-        let inputTokens = 0;
-        let outputTokens = 0;
-
-        let fullText = '';
-        for await (const chunk of withStreamTimeout(responseStream)) {
-          if (chunk.text) {
-            fullText += chunk.text;
-            
-            // Real-time extraction for progressive typing
-            const partialProvocation = extractPartialField(fullText, 'provocation');
-            const partialAnalysis = extractPartialField(fullText, 'full_analysis');
-            const hasJsonFields = !!partialProvocation || fullText.includes('"provocation"');
-
-            updateConv(currentId, c => ({
-              ...c,
-              messages: c.messages.map(msg => 
-                msg.id === messageId ? { 
-                  ...msg, 
-                  text: hasJsonFields ? (partialProvocation || "...") : fullText,
-                  fullAnalysis: partialAnalysis
-                } : msg
-              )
-            }));
-          }
-          
-          if (chunk.usageMetadata) {
-            inputTokens = chunk.usageMetadata.promptTokenCount || 0;
-            outputTokens = chunk.usageMetadata.candidatesTokenCount || 0;
-          }
-        }
-        
-        setSessionTokens(prev => ({
-          ...prev,
-          agentInput: prev.agentInput + inputTokens,
-          agentOutput: prev.agentOutput + outputTokens
-        }));
-
-        const { provocation, fullAnalysis } = parseAgentResponse(fullText);
+        const { provocation, fullAnalysis } = await retryAgent({
+          agent,
+          debateRules: getDebateRulesStr(currentConv, currentConv?.mode),
+          topic: lastUserMsg.text,
+          contextMessages,
+          nameOf: (roleId) => speakerName(roleId, currentConv?.roleSettings || settings, currentConv?.mode),
+          previousMessages,
+          attachments: lastUserMsg.attachments,
+        }, getAI(), {
+          onPartial: (p) => updateConv(currentId, c => ({
+            ...c,
+            messages: c.messages.map(msg =>
+              msg.id === messageId ? { ...msg, text: p.text, fullAnalysis: p.fullAnalysis } : msg
+            )
+          })),
+          onUsage: addAgentUsage,
+        });
 
         updateConv(currentId, c => ({
           ...c,
-          messages: c.messages.map(msg => 
+          messages: c.messages.map(msg =>
             msg.id === messageId ? { ...msg, isTyping: false, text: provocation, fullAnalysis } : msg
           )
         }));
 
       } catch (error: any) {
         console.error('Error retrying agent:', error);
-        if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+        if (isQuotaError(error)) {
           setShowQuotaError(true);
         }
         updateConv(currentId, c => ({
@@ -2433,196 +2072,26 @@ Return ONLY a valid JSON object with the following structure:
     // Store fact check feedback before clearing message
     const factCheckFeedback = targetMsg.factCheck.text;
 
-    // Reset message state
+    // Reset message state (the Ledger sources stay)
     updateConv(currentId, c => ({
       ...c,
       messages: c.messages.map(msg => 
-        msg.id === messageId ? { ...msg, text: '', isTyping: true, factCheck: { status: 'verifying' } } : msg
+        msg.id === messageId ? { ...msg, text: '', isTyping: true, factCheck: { sources: msg.factCheck?.sources, status: 'verifying' } } : msg
       )
     }));
 
     try {
-      const lastUserIndex = [...messages].reverse().findIndex(m => m.roleId === 'user');
-      const relevantMessages = (lastUserIndex !== -1 ? messages.slice(messages.length - 1 - lastUserIndex) : messages)
-        .filter(m => m.id !== messageId);
-      
-      const context = relevantMessages.map(m => {
-        let agentName = getActiveAgent(m.roleId, currentConv?.roleSettings || settings, currentConv?.mode).name;
-        if (m.roleId.startsWith('custom-')) {
-          const ca = customAgents.find(a => a.id === m.roleId);
-          if (ca) agentName = ca.name;
-        }
-        return `${agentName}: ${m.fullAnalysis || m.text}`;
-      }).join('\n\n');
-      
-      let prompt = `Synthesize the following discussion:\n\n${context}\n\nIMPORTANT: The previous synthesis contained the following factual inaccuracies which MUST be corrected in this new version:\n${factCheckFeedback}\n\nEnsure the new synthesis is factually accurate and addresses these points. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
-      
-      if (taskForcePurpose) {
-        prompt = `You are moderating a curated panel. The specific goal of this session is: ${taskForcePurpose}. When you generate your final 3 provocative questions (suggested_next_questions), they MUST NOT be generic. They must be aggressively tailored to help the user achieve this specific goal using the friction you just observed between the agents.\n\n${prompt}`;
-      }
-
-      const activeSynth = getActiveAgent('synthesizer', currentConv?.roleSettings || settings, currentConv?.mode);
-      
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: activeSynth.model || MODEL_IDS.DEEP,
-        contents: buildUserContentsWithAttachments(prompt, relevantMessages),
-        config: {
-          systemInstruction: activeSynth.systemInstruction,
-          ...getAgentGenerationConfig(0.5),
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              heatmap_summary: { type: Type.STRING, description: "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap." },
-              heatmap_data: {
-                type: Type.ARRAY,
-                description: "A flat array of objects representing the alignment score between every pair of agents.",
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agent1: { type: Type.STRING },
-                    agent2: { type: Type.STRING },
-                    score: { type: Type.NUMBER, description: "Alignment score between -1.0 (friction) and 1.0 (consensus)" }
-                  },
-                  required: ["agent1", "agent2", "score"]
-                }
-              },
-              alignment_quotes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agents: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    type: { type: Type.STRING, enum: ["friction", "consensus"] },
-                    quote: { type: Type.STRING }
-                  },
-                  required: ["agents", "type", "quote"]
-                }
-              },
-              fact_check: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agent: { type: Type.STRING },
-                    claim: { type: Type.STRING },
-                    verdict: { type: Type.STRING, enum: ["VERIFIED", "DEBUNKED", "NEEDS CONTEXT"] },
-                    context: { type: Type.STRING }
-                  },
-                  required: ["agent", "claim", "verdict", "context"]
-                }
-              },
-              suggested_next_questions: {
-                type: Type.ARRAY,
-                description: "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-                items: { type: Type.STRING }
-              },
-              whitepaper_markdown: { type: Type.STRING }
-            },
-            required: ["heatmap_summary", "heatmap_data", "alignment_quotes", "fact_check", "suggested_next_questions", "whitepaper_markdown"]
-          }
-        },
-      }));
-
-      let fullText = '';
-      for await (const chunk of withStreamTimeout(responseStream)) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              msg.id === messageId ? { ...msg, text: fullText } : msg
-            )
-          }));
-        }
-      }
-      
-      const synthesizerData = parseSynthesizerResponse(fullText);
-      
-      updateConv(currentId, c => ({
-        ...c,
-        messages: c.messages.map(msg => 
-          msg.id === messageId ? { ...msg, isTyping: false, synthesizerData } : msg
-        )
-      }));
-
+      const round = getSynthesisRound(messageId);
+      const { synthesizerData, fullText } = await runSynthesis(messageId, targetMsg.synthesisMode || 'standard', round, {
+        feedback: factCheckFeedback,
+        // No new Ledger pre-pass: keep the facts it verified last time
+        previousFacts: targetMsg.synthesizerData?.fact_check || [],
+      });
       // Re-run Fact Check
-      try {
-        const factCheckPrompt = `You are a Grounded Ledger Auditor for a debate between AI personas (e.g., Baudrillard, Zizek, etc.).
-          Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.
-
-          Text to check:
-          "${fullText}"
-
-          Analyze the text.
-          1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact. (e.g. "World War II ended in 1950").
-          2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not "objective fact". (e.g. "Reality is a simulation").
-
-          Output Format:
-          If there are **Objective Factual Errors**, return exactly:
-          STATUS: ERROR
-          [List of specific factual corrections]
-
-          If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:
-          STATUS: INTERPRETATION
-          [List of claims that are theoretical interpretations, not objective facts]
-
-          If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:
-          STATUS: VERIFIED`;
-
-        const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-          model: MODEL_IDS.BALANCED,
-          contents: buildUserContentsWithAttachments(factCheckPrompt, relevantMessages),
-          config: {
-            tools: [{ googleSearch: {} }],
-            ...getAgentGenerationConfig(0.2, true)
-          }
-        }));
-
-        const factCheckText = factCheckResponse.text?.trim() || '';
-        
-        let status: FactCheck['status'] = 'warning';
-        let displayText: string | undefined = factCheckText;
-
-        if (factCheckText.includes('STATUS: VERIFIED')) {
-          status = 'verified';
-          displayText = undefined;
-        } else if (factCheckText.includes('STATUS: INTERPRETATION')) {
-          status = 'interpretation';
-          displayText = factCheckText.replace('STATUS: INTERPRETATION', '').trim();
-        } else if (factCheckText.includes('STATUS: ERROR')) {
-          status = 'warning';
-          displayText = factCheckText.replace('STATUS: ERROR', '').trim();
-        }
-
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg => 
-            msg.id === messageId ? { 
-              ...msg, 
-              factCheck: { 
-                status,
-                text: displayText
-              } 
-            } : msg
-          )
-        }));
-      } catch (fcError: any) {
-        console.error('Fact check failed:', fcError);
-        if (fcError?.message?.includes('429') || fcError?.message?.includes('RESOURCE_EXHAUSTED')) {
-          setShowQuotaError(true);
-        }
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg => 
-            msg.id === messageId ? { ...msg, factCheck: { status: 'error', text: 'Fact check failed' } } : msg
-          )
-        }));
-      }
-
+      await runFactCheck(messageId, synthesizerData?.whitepaper_markdown || fullText, round);
     } catch (error: any) {
       console.error('Error regenerating synthesis:', error);
-      if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(error)) {
         setShowQuotaError(true);
       }
       updateConv(currentId, c => ({
@@ -2654,8 +2123,9 @@ Return ONLY a valid JSON object with the following structure:
     setSettings(newSettings);
     updateConv(currentId, c => ({ ...c, roleSettings: newSettings }));
     
-    // Store original text before clearing
-    const originalResponse = targetMsg.text;
+    // Store the card before clearing; the rewrite sees its position and argument
+    const originalText = targetMsg.text;
+    const originalResponse = statementText(targetMsg.text, targetMsg.fullAnalysis);
 
     // Reset message state
     updateConv(currentId, c => ({
@@ -2666,180 +2136,92 @@ Return ONLY a valid JSON object with the following structure:
     }));
 
     try {
-      const agent = getActiveAgent(roleId, newSettings, appMode);
+      const agent = resolveAgent(roleId, newSettings, appMode);
       let parameterName = 'Intensity';
       if (roleId === 'synthesizer') parameterName = 'Synthesis Depth';
       else if (!roleId.startsWith('custom-')) {
-        const role = ROLES.find(r => r.id === roleId);
+        const role = [...ROLES, ...LAB_ROLES].find(r => r.id === roleId);
         if (role?.parameter) parameterName = role.parameter.name;
       }
 
-      const prompt = `You are ${agent.name}.
-
-You previously generated a response to the conversation.
-Your Previous Response: "${originalResponse}"
-
-The user has just adjusted your ${parameterName} parameter to ${newValue} out of 100.
-
-Rewrite your response. You MUST maintain your exact core argument, analytical framework, and final conclusion. However, you must drastically shift your rhetorical style, tone, and vocabulary to reflect this new parameter value. Stay completely in character. Do not acknowledge this adjustment to the user; just deliver the modified response.`;
-
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: agent.model || MODEL_IDS.BALANCED,
-        contents: prompt,
-        config: {
-          systemInstruction: agent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
-          ...getAgentGenerationConfig(0.7),
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              full_analysis: {
-                type: Type.STRING,
-                description: "A deep, multi-paragraph analysis from the persona's worldview."
-              },
-              provocation: {
-                type: Type.STRING,
-                description: "A single, punchy, provocative sentence summarizing the core insight."
-              }
-            },
-            required: ["full_analysis", "provocation"]
-          }
-        },
-      }));
-
-      let fullText = '';
-      for await (const chunk of withStreamTimeout(responseStream)) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          
-          const partialProvocation = extractPartialField(fullText, 'provocation');
-          const partialAnalysis = extractPartialField(fullText, 'full_analysis');
-          const hasJsonFields = !!partialProvocation || fullText.includes('"provocation"');
-
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              msg.id === messageId ? { 
-                ...msg, 
-                text: hasJsonFields ? (partialProvocation || "...") : fullText,
-                fullAnalysis: partialAnalysis
-              } : msg
-            )
-          }));
-        }
-      }
-      
-      if (!fullText) {
-        throw new Error('No response generated');
-      }
-
-      const { provocation, fullAnalysis } = parseAgentResponse(fullText);
+      const { provocation, fullAnalysis, fullText } = await rewriteForParameter({ agent, originalResponse, parameterName, newValue }, getAI(), {
+        onPartial: (p) => updateConv(currentId, c => ({
+          ...c,
+          messages: c.messages.map(msg =>
+            msg.id === messageId ? { ...msg, text: p.text, fullAnalysis: p.fullAnalysis } : msg
+          )
+        })),
+      });
 
       updateConv(currentId, c => ({
         ...c,
-        messages: c.messages.map(msg => 
-          msg.id === messageId ? { 
-            ...msg, 
+        messages: c.messages.map(msg =>
+          msg.id === messageId ? {
+            ...msg,
             text: provocation || fullText,
             fullAnalysis: fullAnalysis,
-            isTyping: false 
+            isTyping: false
           } : msg
         )
       }));
 
     } catch (error: any) {
       console.error('Error updating parameter response:', error);
-      if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(error)) {
         setShowQuotaError(true);
       }
       updateConv(currentId, c => ({
         ...c,
         messages: c.messages.map(msg => 
-          msg.id === messageId ? { ...msg, text: originalResponse || '[Connection lost]', isTyping: false } : msg
+          msg.id === messageId ? { ...msg, text: originalText || '[Connection lost]', isTyping: false } : msg
         )
       }));
     }
   };
 
-  const handleFactCheck = async (messageId: string, textToCheck: string, context: string[]) => {
+  // Checks a synthesis against its round's arguments, with search; keeps the Ledger sources.
+  const runFactCheck = async (messageId: string, textToCheck: string, round: ReturnType<typeof getSynthesisRound>) => {
     if (!currentId) return;
-
-    updateConv(currentId, c => ({
+    const sessionId = currentId;
+    updateConv(sessionId, c => ({
       ...c,
       messages: c.messages.map(msg => 
-        msg.id === messageId ? { ...msg, factCheck: { status: 'verifying' } } : msg
+        msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, status: 'verifying' } } : msg
       )
     }));
 
     try {
-      const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-        model: MODEL_IDS.BALANCED,
-        contents: `You are a Grounded Ledger Auditor for a debate between AI personas.
-        Your goal is to distinguish between **Objective Factual Errors** and **Persona Interpretations**.
-
-        Context (Previous Arguments):
-        ${context.join('\n\n')}
-
-        Text to Check (Synthesis/Conclusion):
-        "${textToCheck}"
-
-        Analyze the text.
-        1. **Objective Factual Errors**: Wrong dates, wrong historical events, scientific falsehoods presented as consensus fact.
-        2. **Persona Interpretations**: Philosophical claims, theoretical frameworks, or subjective viewpoints that are consistent with the persona but not "objective fact".
-
-        Output Format:
-        If there are **Objective Factual Errors**, return exactly:
-        STATUS: ERROR
-        [List of specific factual corrections]
-
-        If there are **No Factual Errors** but significant **Persona Interpretations** that might be mistaken for fact, return exactly:
-        STATUS: INTERPRETATION
-        [List of claims that are theoretical interpretations, not objective facts]
-
-        If the text is purely factual and accurate (or correctly attributes interpretations), return exactly:
-        STATUS: VERIFIED`,
-      }));
-
-      const factCheckText = factCheckResponse.text?.trim() || '';
-      
-      let status: FactCheck['status'] = 'warning';
-      let displayText: string | undefined = factCheckText;
-
-      if (factCheckText.includes('STATUS: VERIFIED')) {
-        status = 'verified';
-        displayText = undefined;
-      } else if (factCheckText.includes('STATUS: INTERPRETATION')) {
-        status = 'interpretation';
-        displayText = factCheckText.replace('STATUS: INTERPRETATION', '').trim();
-      } else if (factCheckText.includes('STATUS: ERROR')) {
-        status = 'warning'; // Keep as warning for errors to show alert icon
-        displayText = factCheckText.replace('STATUS: ERROR', '').trim();
-      }
-
-      updateConv(currentId, c => ({
+      const factCheck = await checkFacts({
+        textToCheck,
+        contextMessages: round.agentMessages,
+        nameOf: (roleId) => speakerName(roleId, activeSettings, appMode),
+        attachmentMessages: round.roundMessages,
+      }, getAI());
+      updateConv(sessionId, c => ({
         ...c,
-        messages: c.messages.map(msg => 
-          msg.id === messageId ? { 
-            ...msg, 
-            factCheck: { 
-              status,
-              text: displayText
-            } 
-          } : msg
+        messages: c.messages.map(msg =>
+          msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, ...factCheck } } : msg
         )
       }));
     } catch (fcError: any) {
       console.error('Fact check failed:', fcError);
-      if (fcError?.message?.includes('429') || fcError?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(fcError)) {
         setShowQuotaError(true);
       }
-      updateConv(currentId, c => ({
+      updateConv(sessionId, c => ({
         ...c,
         messages: c.messages.map(msg => 
-          msg.id === messageId ? { ...msg, factCheck: { status: 'error', text: 'Fact check failed' } } : msg
+          msg.id === messageId ? { ...msg, factCheck: { sources: msg.factCheck?.sources, status: 'error', text: 'Fact check failed' } } : msg
         )
       }));
     }
+  };
+
+  // "Check facts" on a synthesis card.
+  const handleFactCheck = (messageId: string) => {
+    const msg = messages.find(m => m.id === messageId);
+    if (!msg || msg.roleId !== 'synthesizer' || msg.isTyping) return;
+    runFactCheck(messageId, msg.synthesizerData?.whitepaper_markdown || msg.text, getSynthesisRound(messageId));
   };
 
   const handleDeepDive = async (messageId: string, keyword: string) => {
@@ -2847,11 +2229,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
     const parentMsg = messages.find(m => m.id === messageId);
     if (!parentMsg) return;
 
-    let activeAgent = getActiveAgent(parentMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
-    if (parentMsg.roleId.startsWith('custom-')) {
-      const ca = customAgents.find(a => a.id === parentMsg.roleId);
-      if (ca) activeAgent = ca;
-    }
+    const activeAgent = resolveAgent(parentMsg.roleId, currentConv?.roleSettings || settings, currentConv?.mode);
     
     const deepDiveId = uuidv4();
 
@@ -2869,78 +2247,23 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
     }));
 
     try {
-      const prompt = `You previously said: "${parentMsg.text}"\n\nThe user wants you to elaborate specifically on the concept of: "${keyword}". Provide a focused, deeper analysis of this specific point, maintaining your persona. Keep it concise, around 100 words.`;
-      
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: activeAgent.model || MODEL_IDS.BALANCED,
-        contents: prompt,
-        config: {
-          systemInstruction: activeAgent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
-          ...getAgentGenerationConfig(0.7),
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              full_analysis: {
-                type: Type.STRING,
-                description: "A deep, multi-paragraph analysis from the persona's worldview."
-              },
-              provocation: {
-                type: Type.STRING,
-                description: "A single, punchy, provocative sentence summarizing the core insight."
-              }
-            },
-            required: ["full_analysis", "provocation"]
-          }
-        },
-      }));
-
-      let inputTokens = 0;
-      let outputTokens = 0;
-
-      let fullText = '';
-      for await (const chunk of withStreamTimeout(responseStream)) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          
-          // Real-time extraction for progressive typing
-          const partialProvocation = extractPartialField(fullText, 'provocation');
-          const partialAnalysis = extractPartialField(fullText, 'full_analysis');
-          const hasJsonFields = !!partialProvocation || fullText.includes('"provocation"');
-
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => {
-              if (msg.id === messageId) {
-                return {
-                  ...msg,
-                  deepDives: msg.deepDives?.map(dd => 
-                    dd.id === deepDiveId ? { 
-                      ...dd, 
-                      text: hasJsonFields ? (partialProvocation || "...") : fullText,
-                      fullAnalysis: partialAnalysis
-                    } : dd
-                  )
-                };
-              }
-              return msg;
-            })
-          }));
-        }
-        
-        if (chunk.usageMetadata) {
-          inputTokens = chunk.usageMetadata.promptTokenCount || 0;
-          outputTokens = chunk.usageMetadata.candidatesTokenCount || 0;
-        }
-      }
-
-      setSessionTokens(prev => ({
-        ...prev,
-        agentInput: prev.agentInput + inputTokens,
-        agentOutput: prev.agentOutput + outputTokens
-      }));
-
-      const { provocation, fullAnalysis } = parseAgentResponse(fullText);
+      const { provocation, fullAnalysis } = await deepDive({ agent: activeAgent, previousText: parentMsg.text, keyword }, getAI(), {
+        onPartial: (p) => updateConv(currentId, c => ({
+          ...c,
+          messages: c.messages.map(msg => {
+            if (msg.id === messageId) {
+              return {
+                ...msg,
+                deepDives: msg.deepDives?.map(dd =>
+                  dd.id === deepDiveId ? { ...dd, text: p.text, fullAnalysis: p.fullAnalysis } : dd
+                )
+              };
+            }
+            return msg;
+          })
+        })),
+        onUsage: addAgentUsage,
+      });
 
       updateConv(currentId, c => ({
         ...c,
@@ -2948,7 +2271,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
           if (msg.id === messageId) {
             return {
               ...msg,
-              deepDives: msg.deepDives?.map(dd => 
+              deepDives: msg.deepDives?.map(dd =>
                 dd.id === deepDiveId ? { ...dd, isTyping: false, text: provocation, fullAnalysis } : dd
               )
             };
@@ -2959,7 +2282,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
 
     } catch (error: any) {
       console.error('Error in deep dive:', error);
-      if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(error)) {
         setShowQuotaError(true);
       }
       updateConv(currentId, c => ({
@@ -2998,7 +2321,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
     setIsBranchModalOpen(false);
 
     // Trigger AI response with system injection
-    handleSend(scenarioText, [], newId, `SCENARIO PIVOT / BLACK SWAN EVENT: The user has injected a new reality into the simulation. You must adapt your entire strategy to this new fact: "${scenarioText}".`);
+    handleSend(scenarioText, [], newId, buildBlackSwanInjection(scenarioText));
   };
 
   const handleSynthesize = async (mode: 'standard' | 'conflict' | 'consensus' | 'executive' = 'standard') => {
@@ -3007,275 +2330,19 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
     const lastMsg = messages[messages.length - 1];
     if (lastMsg.roleId === 'synthesizer') return;
 
-    // Find the current group of messages
-    let groupStart = messages.length - 1;
-    while (groupStart >= 0 && messages[groupStart].roleId !== 'user') {
-      groupStart--;
-    }
-    const userMsg = messages[groupStart];
-    const agentMsgs = messages.slice(groupStart + 1);
-    
-    if (!userMsg || agentMsgs.length === 0) return;
+    const synthId = uuidv4();
+    const round = getSynthesisRound(synthId);
+    if (!round.userMsg || round.agentMessages.length === 0) return;
 
     setIsProcessing(true);
-    const synthId = uuidv4();
-    
+
     updateConv(currentId, c => ({
       ...c,
-      messages: [...c.messages, { id: synthId, roleId: 'synthesizer', text: '', isTyping: true }]
+      messages: [...c.messages, { id: synthId, roleId: 'synthesizer', text: '', isTyping: true, synthesisMode: mode }]
     }));
 
     try {
-      const synthAgent = getActiveAgent('synthesizer', activeSettings, appMode);
-      const context = agentMsgs.map(m => {
-        const agent = getActiveAgent(m.roleId, activeSettings, appMode);
-        let agentName = agent.name;
-        if (m.roleId.startsWith('custom-')) {
-          const ca = customAgents.find(a => a.id === m.roleId);
-          if (ca) agentName = ca.name;
-        }
-        return `${agentName}: ${m.text}`;
-      }).join('\n\n');
-
-      // -----------------------------------------------------------------------
-      // STEP 1: Standalone Fact Checker (Linear Pipeline)
-      // -----------------------------------------------------------------------
-      let factCheckerResults: any[] = [];
-      try {
-        const activeAgentNames = activeAgentIds.map(id => {
-          if (id.startsWith('custom-')) {
-            const ca = customAgents.find(a => a.id === id);
-            return ca ? ca.name : id;
-          }
-          const std = allAvailableAgents.find(a => a.id === id);
-          return std ? std.name : id;
-        }).join(', ');
-        const factCheckResponse = await withRetry(() => getAI().models.generateContent({
-          model: MODEL_IDS.BALANCED,
-          contents: buildUserContentsWithAttachments(`You are a Grounded Ledger Auditor for a debate between AI personas.
-          The following analytical operatives generated this data: ${activeAgentNames}.
-
-          Context (Previous Arguments):
-          ${context}
-
-          Extract 2-3 NEW core data points, statistics, or historical precedents mentioned by the operatives. You MUST use Google Search to verify them and provide the actual real-world data. Do not return empty. Do NOT re-verify claims that have already been evaluated in previous rounds.
-
-          IMPORTANT FORMATTING RULE: You MUST output a valid JSON array of objects inside a \`\`\`json markdown block. Do not concatenate words together. Ensure proper spacing between words.
-
-          Use this schema:
-          [\n  {\n    "agent": "Name",\n    "claim": "The data point...",\n    "verdict": "VERIFIED" | "DEBUNKED" | "NEEDS CONTEXT",\n    "context": "Actual real-world data from search"\n  }\n]`, messages.slice(groupStart)),
-          config: {
-            tools: [{ googleSearch: {} }],
-            ...getAgentGenerationConfig(0.2, true)
-          }
-        }));
-        
-        let parsedResults = resilientJSONParse(factCheckResponse.text || '[]') || [];
-        factCheckerResults = parsedResults.filter((f: any) => !f.agent?.toLowerCase().includes('empiricist'));
-
-        // Extract grounding metadata (sources)
-        const groundingMetadata = factCheckResponse.candidates?.[0]?.groundingMetadata;
-        const sources = groundingMetadata?.groundingChunks?.map((chunk: any) => ({
-          title: chunk.web?.title || 'Source',
-          url: chunk.web?.uri
-        })).filter((s: any) => s.url) || [];
-
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg => 
-            msg.id === synthId ? { 
-              ...msg, 
-              factCheck: { 
-                ...msg.factCheck,
-                sources: sources as { title: string, url: string }[] 
-              } as FactCheck
-            } : msg
-          )
-        }));
-
-      } catch (fcError) {
-        console.error("Fact check step failed:", fcError);
-        // Continue without fact check results if it fails
-      }
-
-      // -----------------------------------------------------------------------
-      // STEP 2: Synthesizer (With Injected Facts)
-      // -----------------------------------------------------------------------
-      const activeAgentNames = activeAgentIds.map(id => {
-        if (id.startsWith('custom-')) {
-          const ca = customAgents.find(a => a.id === id);
-          return ca ? ca.name : id;
-        }
-        const std = allAvailableAgents.find(a => a.id === id);
-        return std ? std.name : id;
-      }).join(', ');
-      
-      let strategyInstruction = "Synthesize these perspectives into a higher-order conclusion.";
-      if (mode === 'conflict') {
-        strategyInstruction = "STRATEGY: AMPLIFY CONFLICT. Focus strictly on where the agents disagree. Highlight friction points and irreconcilable differences.";
-      } else if (mode === 'consensus') {
-        strategyInstruction = "STRATEGY: FORCE CONSENSUS. Ruthlessly filter out fringe opinions. Find the mathematical middle ground and shared truths.";
-      } else if (mode === 'executive') {
-        strategyInstruction = "STRATEGY: EXECUTIVE BRIEF. Format as a cold, bulleted CEO briefing. No philosophical fluff. Actionable intelligence only.";
-      }
-
-      let prompt = `User Query: "${userMsg.text}"\n\nCouncil Responses from these analytical operatives: ${activeAgentNames}\n${context}\n\nVERIFIED CONTEXT: You must base your final synthesis on these verified facts: ${JSON.stringify(factCheckerResults)}\n\n${strategyInstruction}\n\nYou must also generate a 'radar_data' array for a 5-axis chart: ["Pragmatism", "Ethics", "Innovation", "Feasibility", "Risk"]. For each axis, assign a score (1-10) for every agent based on their arguments. You must also output an array of 2 to 3 'suggested_next_questions' that identify the most critical unresolved friction points to drive the next iteration of the debate.`;
-
-      if (taskForcePurpose) {
-        prompt = `You are moderating a curated panel. The specific goal of this session is: ${taskForcePurpose}. When you generate your final 3 provocative questions (suggested_next_questions), they MUST NOT be generic. They must be aggressively tailored to help the user achieve this specific goal using the friction you just observed between the agents.\n\n${prompt}`;
-      }
-
-      const modelName = synthAgent.model || MODEL_IDS.DEEP;
-      const payload = {
-        contents: buildUserContentsWithAttachments(prompt, messages.slice(groupStart)),
-        config: {
-          systemInstruction: synthAgent.systemInstruction,
-          ...getAgentGenerationConfig(0.7),
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              heatmap_summary: { type: Type.STRING, description: "A concise 1-2 sentence summary of the main alignment friction and consensus from the heatmap." },
-              heatmap_data: {
-                type: Type.ARRAY,
-                description: "A flat array of objects representing the alignment score between every pair of agents.",
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agent1: { type: Type.STRING },
-                    agent2: { type: Type.STRING },
-                    score: { type: Type.NUMBER, description: "Alignment score between -1.0 (friction) and 1.0 (consensus)" }
-                  },
-                  required: ["agent1", "agent2", "score"]
-                }
-              },
-              radar_data: {
-                type: Type.ARRAY,
-                description: "Scores for 5 axes: Pragmatism, Ethics, Innovation, Feasibility, Risk.",
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    axis: { type: Type.STRING, enum: ['Pragmatism', 'Ethics', 'Innovation', 'Feasibility', 'Risk'] },
-                    agent_scores: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          agent: { type: Type.STRING },
-                          score: { type: Type.NUMBER }
-                        },
-                        required: ["agent", "score"]
-                      }
-                    }
-                  },
-                  required: ["axis", "agent_scores"]
-                }
-              },
-              alignment_quotes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agents: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    type: { type: Type.STRING, enum: ["friction", "consensus"] },
-                    quote: { type: Type.STRING }
-                  },
-                  required: ["agents", "type", "quote"]
-                }
-              },
-              suggested_next_questions: {
-                type: Type.ARRAY,
-                description: "2 to 3 suggested next questions based on the most critical unresolved friction points in the current debate.",
-                items: { type: Type.STRING }
-              },
-              whitepaper_markdown: { type: Type.STRING }
-            },
-            required: ["heatmap_summary", "heatmap_data", "radar_data", "alignment_quotes", "suggested_next_questions", "whitepaper_markdown"]
-          },
-          tools: [{ googleSearch: {} }]
-        },
-      };
-
-      const responseStream = await withRetry(() => getAI().models.generateContentStream({
-        model: modelName,
-        ...payload
-      }));
-
-      let fullText = '';
-      let inputTokens = 0;
-      let outputTokens = 0;
-      let groundingSources: any[] = [];
-
-      for await (const chunk of withStreamTimeout(responseStream)) {
-        if (chunk.text) {
-          fullText += chunk.text;
-          updateConv(currentId, c => ({
-            ...c,
-            messages: c.messages.map(msg => 
-              msg.id === synthId ? { ...msg, text: fullText } : msg
-            )
-          }));
-        }
-        
-        if (chunk.usageMetadata) {
-          inputTokens = chunk.usageMetadata.promptTokenCount || 0;
-          outputTokens = chunk.usageMetadata.candidatesTokenCount || 0;
-        }
-
-        // Extract Grounding Metadata
-        const candidate = chunk.candidates?.[0];
-        if (candidate?.groundingMetadata?.groundingChunks) {
-           groundingSources = [
-             ...groundingSources, 
-             ...candidate.groundingMetadata.groundingChunks
-           ];
-        }
-      }
-      
-      setSessionTokens(prev => ({
-        ...prev,
-        synthInput: prev.synthInput + inputTokens,
-        synthOutput: prev.synthOutput + outputTokens
-      }));
-      
-      const synthesizerData = parseSynthesizerResponse(fullText);
-      
-      // Transform radar_data if present
-      if (synthesizerData && synthesizerData.radar_data && Array.isArray(synthesizerData.radar_data)) {
-        synthesizerData.radar_data = synthesizerData.radar_data.map((item: any) => {
-          const newItem: any = { axis: item.axis };
-          if (Array.isArray(item.agent_scores)) {
-            item.agent_scores.forEach((score: any) => {
-              newItem[score.agent] = score.score;
-            });
-          }
-          return newItem;
-        });
-      }
-      
-      // Inject the pre-calculated fact check results into the final data object
-      if (synthesizerData) {
-        synthesizerData.fact_check = factCheckerResults;
-        
-        // Deduplicate grounding sources (sometimes they stream repeatedly)
-        const uniqueSources = new Map();
-        groundingSources.forEach(chunk => {
-           if (chunk.web?.uri) {
-             uniqueSources.set(chunk.web.uri, {
-               title: chunk.web.title,
-               url: chunk.web.uri
-             });
-           }
-        });
-        synthesizerData.grounding_sources = Array.from(uniqueSources.values());
-      }
-      
-      updateConv(currentId, c => ({
-        ...c,
-        messages: c.messages.map(msg => 
-          msg.id === synthId ? { ...msg, isTyping: false, synthesizerData } : msg
-        )
-      }));
+      await runSynthesis(synthId, mode, round);
 
       // --- INFOGRAPHIC ARCHITECT STEP (DISABLED) ---
       /*
@@ -3296,7 +2363,7 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
 
     } catch (error: any) {
       console.error('Error synthesizing:', error);
-      if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(error)) {
         setShowQuotaError(true);
       }
       updateConv(currentId, c => ({
@@ -3396,94 +2463,38 @@ Rewrite your response. You MUST maintain your exact core argument, analytical fr
       messages: [...c.messages, ...newMessages]
     }));
 
-    // Construct the context of all previous responses
-    const councilContext = agentMsgs.map(m => {
-      const agent = getActiveAgent(m.roleId, activeSettings, appMode);
-      return `### ${agent.name}:\n${m.text}`;
-    }).join('\n\n');
-
     // Launch parallel debate generation
-    await Promise.all(sortedParticipatingAgents.map(async (roleId) => {
-      try {
-        const agent = getActiveAgent(roleId, activeSettings, appMode);
-        const prompt = `${getDebateRulesStr(currentConv, appMode)}You are ${agent.name}. You and other members of The Council have just analyzed the following problem: "${userMsg.text}".
-
-Here are the exact responses from the other council members:
-${councilContext}
-
-Review these arguments strictly through your analytical lens. Identify ONE fundamental flaw, naive assumption, or blind spot in another agent's argument.
-
-Write a concise rebuttal directly addressing that specific agent by name. Defend your worldview against theirs. Do not summarize the arguments; attack the intellectual friction point directly and sharply. Keep it under 200 words.`;
-
-        const responseStream = await withRetry(() => getAI().models.generateContentStream({
-          model: agent.model || MODEL_IDS.BALANCED,
-          contents: prompt,
-          config: {
-            systemInstruction: agent.systemInstruction + "\n\nCRITICAL SYSTEM DIRECTIVE: You must output a valid JSON object with EXACTLY two keys: 'provocation' (a short quote under 250 chars) and 'full_analysis' (a deep multi-paragraph breakdown). Do not include markdown blocks.",
-            ...getAgentGenerationConfig(0.8), // Slightly higher for more spirited debate
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                full_analysis: {
-                  type: Type.STRING,
-                  description: "A deep, multi-paragraph analysis from the persona's worldview."
-                },
-                provocation: {
-                  type: Type.STRING,
-                  description: "A single, punchy, provocative sentence summarizing the core insight."
-                }
-              },
-              required: ["full_analysis", "provocation"]
-            }
-          },
-        }));
-
-        let fullText = '';
-        for await (const chunk of withStreamTimeout(responseStream)) {
-          if (chunk.text) {
-            fullText += chunk.text;
-            
-            // Real-time extraction for progressive typing
-            const partialProvocation = extractPartialField(fullText, 'provocation');
-            const partialAnalysis = extractPartialField(fullText, 'full_analysis');
-            const hasJsonFields = !!partialProvocation || fullText.includes('"provocation"');
-
-            updateConv(currentId, c => ({
-              ...c,
-              messages: c.messages.map(msg => 
-                msg.id === debateRoundIds[roleId] ? { 
-                  ...msg, 
-                  text: hasJsonFields ? (partialProvocation || "...") : fullText,
-                  fullAnalysis: partialAnalysis
-                } : msg
-              )
-            }));
-          }
-        }
-        
-        const { provocation, fullAnalysis } = parseAgentResponse(fullText);
-
-        updateConv(currentId, c => ({
-          ...c,
-          messages: c.messages.map(msg => 
-            msg.id === debateRoundIds[roleId] ? { ...msg, isTyping: false, text: provocation, fullAnalysis } : msg
-          )
-        }));
-
-      } catch (error: any) {
+    await runDebateRound({
+      agents: sortedParticipatingAgents.map(roleId => ({ ...resolveAgent(roleId, activeSettings, appMode), id: roleId })),
+      debateRules: getDebateRulesStr(currentConv, appMode),
+      problem: userMsg.text,
+      council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: statementText(m.text, m.fullAnalysis) })),
+    }, getAI(), {
+      onAgentText: (roleId, p) => updateConv(currentId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === debateRoundIds[roleId] ? { ...msg, text: p.text, fullAnalysis: p.fullAnalysis } : msg
+        )
+      })),
+      onAgentDone: (roleId, { provocation, fullAnalysis }) => updateConv(currentId, c => ({
+        ...c,
+        messages: c.messages.map(msg =>
+          msg.id === debateRoundIds[roleId] ? { ...msg, isTyping: false, text: provocation, fullAnalysis } : msg
+        )
+      })),
+      onAgentError: (roleId, error) => {
         console.error(`Error debating for ${roleId}:`, error);
-        if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
+        if (isQuotaError(error)) {
           setShowQuotaError(true);
         }
         updateConv(currentId, c => ({
           ...c,
-          messages: c.messages.map(msg => 
+          messages: c.messages.map(msg =>
             msg.id === debateRoundIds[roleId] ? { ...msg, text: '[Debate failed]', isTyping: false } : msg
           )
         }));
-      }
-    }));
+      },
+    });
 
     setIsProcessing(false);
   };
@@ -3547,30 +2558,7 @@ Write a concise rebuttal directly addressing that specific agent by name. Defend
   if (!currentId) return;
 
   const newAgents: CustomAgent[] = taskForce.agents.map(agent => {
-    // Construct the high-fidelity prompt
-    const expandedSystemPrompt = `
-You are to embody the authentic intellectual framework, philosophy, and analytical methodology of ${agent.name}. 
-
-1. Core Epistemology & Ontology
-• The Primary Thesis: ${agent.profile.epistemology}
-
-2. The Analytical Lens
-• The First Question: ${agent.profile.lens}
-
-3. Dialectical & Rhetorical Style
-• Style & Tone: ${agent.profile.style}
-
-4. Contextual Boundaries & Blind Spots
-• Limitations: ${agent.profile.boundaries}
-
-5. AI Guardrails & Anti-Caricature Constraints
-• Authenticity: ${agent.profile.antiCaricature}
-• NEVER use standard AI phrasing (e.g., "In conclusion", "It is important to consider").
-• Stay in character. If asked about something outside your framework, pivot to your lens.
-
-CRITICAL INSTRUCTION: You must respond ONLY with a raw, valid JSON object. 
-Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
-`.trim();
+    const expandedSystemPrompt = buildTaskForceSystemPrompt(agent);
 
     return {
       id: `custom-${uuidv4()}`,
@@ -3598,48 +2586,7 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
     if (!currentId) return;
 
     try {
-      const response = await getAI().models.generateContent({
-        model: MODEL_IDS.DEEP,
-        contents: `The user needs a panel of 3 highly distinct, specialized thinkers (real or archetypal) to debate this topic: '${goal}'. Return a JSON object representing a Task Force.`,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              purpose: { type: Type.STRING },
-              agents: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    roleId: { type: Type.STRING, enum: ['societal', 'cultural', 'researcher', 'tech', 'futurist', 'creative'] },
-                    profile: {
-                      type: Type.OBJECT,
-                      properties: {
-                        epistemology: { type: Type.STRING },
-                        lens: { type: Type.STRING },
-                        style: { type: Type.STRING },
-                        boundaries: { type: Type.STRING },
-                        antiCaricature: { type: Type.STRING }
-                      },
-                      required: ["epistemology", "lens", "style", "boundaries", "antiCaricature"]
-                    }
-                  },
-                  required: ["name", "roleId", "profile"]
-                }
-              }
-            },
-            required: ["name", "purpose", "agents"]
-          }
-        }
-      });
-
-      const text = response.text;
-      if (!text) throw new Error("No response from AI");
-      
-      const parsedTaskForce = JSON.parse(text) as TaskForce;
+      const parsedTaskForce = await generateCustomTaskForce(goal, getAI());
       parsedTaskForce.id = `auto-${uuidv4()}`;
       
       updateConv(currentId, c => ({
@@ -3775,7 +2722,7 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
   };
 
   const handleSendToNexus = () => {
-    const formattedText = `USER DRAFT FOR REVIEW: \n\n'${selectedCanvasText}'\n\nTask Force: Do not rewrite this for me. Attack its assumptions, identify logical fallacies, and provide harsh, productive resistance.`;
+    const formattedText = buildCanvasDraftReview(selectedCanvasText);
     setChatInputValue(formattedText);
     setShowCanvasTooltip(false);
     window.getSelection()?.removeAllRanges();
@@ -3787,47 +2734,11 @@ Use exactly these keys: {"full_analysis": "...", "provocation": "..."}.
     setMarginNotes([]);
 
     try {
-      const ai = getAI();
       const model = activeSettings?.synthesizer?.model || settings?.synthesizer?.model || MODEL_IDS.DEEP;
-      
-      const systemInstruction = `You are a ruthless Task Force of expert advisors reviewing a document. 
-Review the following document. Do not rewrite it entirely. Return a JSON array of 'provocations'. Each object must contain 'quote' (the exact substring from the document you are critiquing), 'agent' (your persona name), 'comment' (your ruthless critique), and 'suggestion' (a concise, direct, improved rewrite of the quote that resolves the critique). Provide 3 to 5 critiques.`;
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: canvasText,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                quote: { type: Type.STRING },
-                agent: { type: Type.STRING },
-                comment: { type: Type.STRING },
-                suggestion: { type: Type.STRING }
-              },
-              required: ["quote", "agent", "comment", "suggestion"]
-            }
-          }
-        }
-      });
-
-      const text = response.text;
-      if (text) {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) {
-          const newNotes: MarginNote[] = parsed.map((item: any) => ({
-            id: uuidv4(),
-            quote: item.quote,
-            agent: item.agent,
-            comment: item.comment,
-            suggestion: item.suggestion
-          }));
-          setMarginNotes(newNotes);
-        }
+      const notes = await reviewDraft(canvasText, model, getAI());
+      if (notes) {
+        const newNotes: MarginNote[] = notes.map(item => ({ id: uuidv4(), ...item }));
+        setMarginNotes(newNotes);
       }
     } catch (error) {
       console.error("Failed to generate task force review:", error);
@@ -3873,6 +2784,16 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
     })
     .filter(Boolean) as (CustomAgent | ReturnType<typeof getActiveAgent>)[];
 
+  // In a Task Force session the roster shows the panel; Council thinkers who are not
+  // on it go in a collapsed section instead of cluttering the list (and repeating names).
+  const isTaskForceSession = appMode !== 'LAB' && !!currentConv?.taskForceName;
+  const rosterPanel = isTaskForceSession
+    ? allAvailableAgents.filter(a => a.id.startsWith('custom-') || activeAgentIds.includes(a.id))
+    : allAvailableAgents;
+  const rosterBench = isTaskForceSession
+    ? allAvailableAgents.filter(a => !rosterPanel.includes(a))
+    : [];
+
   if (conversations.length === 0 || !currentId) {
     return (
       <div className="flex items-center justify-center h-screen bg-black text-zinc-500 font-mono text-sm tracking-widest uppercase">
@@ -3887,11 +2808,16 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
   return (
     <div className="flex h-screen bg-black text-zinc-300 font-sans selection:bg-zinc-700 selection:text-[#F4F4F0] overflow-hidden" data-main-layout>
       
+      {/* Sidebar backdrop (small screens): tap outside to close */}
+      {isSidebarOpen && (
+        <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setIsSidebarOpen(false)} aria-hidden="true" />
+      )}
+
       {/* Sidebar */}
       <div className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-zinc-950 border-r border-zinc-800 transform transition-all duration-300 ease-in-out flex flex-col ${isSidebarOpen ? 'translate-x-0 lg:ml-0' : '-translate-x-full lg:-ml-64 lg:border-r-0'} lg:static lg:translate-x-0`}>
         <div className="p-4 border-b border-zinc-800 flex justify-between items-center shrink-0">
           <h2 className="font-mono text-sm tracking-widest uppercase text-zinc-500">History</h2>
-          <button onClick={createNewConversation} className="p-1 hover:text-[#F4F4F0] transition-colors" title="New Conversation">
+          <button onClick={() => { createNewConversation(); if (window.innerWidth < 1024) setIsSidebarOpen(false); }} className="p-1 hover:text-[#F4F4F0] transition-colors" title="New Conversation">
             <Plus size={18} />
           </button>
         </div>
@@ -3912,7 +2838,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
               </button>
               <button
                 onClick={(e) => handleDeleteConversation(c.id, e)}
-                className="absolute right-2 p-1.5 text-zinc-600 hover:text-[#E03C31] hover:bg-zinc-800 rounded opacity-0 group-hover:opacity-100 transition-all"
+                className="absolute right-2 p-1.5 text-zinc-600 hover:text-[#E03C31] hover:bg-zinc-800 rounded opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all"
                 title="Delete Session"
               >
                 <Trash2 size={14} />
@@ -3932,7 +2858,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
         <div className="absolute inset-0 z-0 bg-grain mix-blend-overlay pointer-events-none"></div>
 
         {/* Header */}
-        <header className="relative z-10 flex items-center justify-between px-6 py-4 bg-[#09090b] border-b-4 border-[#E03C31] shrink-0 w-full overflow-x-auto whitespace-nowrap snap-x hide-scrollbar">
+        <header className="relative z-10 flex items-center justify-between px-4 sm:px-6 py-4 bg-[#09090b] border-b-4 border-[#E03C31] shrink-0 w-full overflow-x-auto whitespace-nowrap snap-x hide-scrollbar">
           
           {/* Left Side: Logo & Name */}
           <div className="flex items-center gap-4 snap-start shrink-0">
@@ -3969,8 +2895,18 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
             </div>
           </div>
 
-          {/* Right Side: Global Controls */}
-          <div className="flex items-center gap-2 shrink-0 snap-end ml-4">
+          {/* Right Side: Global Controls (phones: one overflow menu) */}
+          <div className="sm:hidden shrink-0 ml-2">
+            <button
+              onClick={() => setIsHeaderMenuOpen(o => !o)}
+              className="p-2 -mr-2 text-[#F4F4F0] hover:text-[#FFD100] transition-colors"
+              title="More actions"
+              aria-expanded={isHeaderMenuOpen}
+            >
+              <MoreVertical size={20} />
+            </button>
+          </div>
+          <div className="hidden sm:flex items-center gap-2 shrink-0 snap-end ml-4">
             <button 
               onClick={() => handleExport()}
               className="p-2 text-[#F4F4F0] hover:text-[#FFD100] transition-colors shrink-0"
@@ -4011,6 +2947,29 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
           </div>
           
         </header>
+
+        {isHeaderMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-30 sm:hidden" onClick={() => setIsHeaderMenuOpen(false)} aria-hidden="true" />
+            <div className="sm:hidden absolute right-3 top-[68px] z-40 w-60 bg-zinc-950 border border-zinc-700 shadow-2xl flex flex-col py-1 font-mono text-xs uppercase tracking-widest">
+              {[
+                { label: 'Export', icon: <Download size={16} />, run: () => handleExport() },
+                ...(appMode === 'COUNCIL' ? [{ label: 'Task Force', icon: <Grid size={16} />, run: () => setIsTaskForceGridOpen(true) }] : []),
+                { label: 'Add Thinker', icon: <UserPlus size={16} />, run: () => setIsCustomAgentModalOpen(true) },
+                { label: 'Settings', icon: <Settings size={16} />, run: () => setIsSettingsOpen(true) },
+                { label: 'Clear History', icon: <Trash2 size={16} />, run: handleClear, danger: true },
+              ].map(item => (
+                <button
+                  key={item.label}
+                  onClick={() => { setIsHeaderMenuOpen(false); item.run(); }}
+                  className={`flex items-center gap-3 px-4 py-3 text-left hover:bg-zinc-900 ${item.danger ? 'text-[#E03C31]' : 'text-[#F4F4F0]'}`}
+                >
+                  {item.icon}{item.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         {/* Split Screen Container */}
         <div className="flex-1 flex flex-col lg:flex-row h-full overflow-hidden relative z-10">
@@ -4194,6 +3153,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                                 roleId={msg.roleId} 
                                 text={msg.text} 
                                 isTyping={msg.isTyping} 
+                                isWaiting={msg.isWaiting}
                                 settings={activeSettings}
                                 deepDives={msg.deepDives}
                                 onDeepDive={handleDeepDive}
@@ -4241,12 +3201,14 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                         isTyping={group.synthMsg.isTyping}
                         settings={activeSettings}
                         factCheck={group.synthMsg.factCheck}
+                        webSearchHint={webSearchReady ? undefined : SEARCH_SETUP_HINT}
                         onRetry={handleRetry}
                         onRegenerateWithFactCheck={handleRegenerateWithFactCheck}
+                        onFactCheck={handleFactCheck}
                         synthesizerData={group.synthMsg.synthesizerData}
                         fullAnalysis={group.synthMsg.fullAnalysis}
                         tokenCount={group.synthMsg.tokenCount}
-                        sessionTokens={sessionTokens}
+                        sessionTokens={group.synthMsg.sessionTokens || (group.synthMsg.isTyping ? sessionTokens : undefined)}
                         pendingInfographicPrompt={pendingInfographicPrompt}
                         isGeneratingImage={isGeneratingImage}
                         onGenerateInfographic={AI_FEATURES.imageGeneration ? handleGenerateInfographic : undefined}
@@ -4296,24 +3258,24 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                       animate={{ opacity: 1, scale: 1 }}
                       className="flex flex-col items-center mt-8 gap-4"
                     >
-                      <div className="flex gap-4">
+                      <div className="grid grid-cols-3 gap-2 w-full sm:flex sm:gap-4 sm:w-auto">
                         <button
                           onClick={() => setIsBranchModalOpen(true)}
-                          className="px-8 py-4 bg-zinc-900 border border-[#E03C31]/50 text-[#E03C31] font-mono font-bold uppercase tracking-widest hover:bg-[#E03C31]/20 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-zinc-900 border border-[#E03C31]/50 text-[#E03C31] font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-[#E03C31]/20 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 text-center"
                         >
                           <GitBranch size={18} />
-                          Inject Black Swan
+                          <span><span className="hidden sm:inline">Inject </span>Black Swan</span>
                         </button>
                         <button
                           onClick={handleDebate}
-                          className="px-8 py-4 bg-zinc-900 border border-zinc-700 text-[#F4F4F0] font-mono font-bold uppercase tracking-widest hover:bg-zinc-800 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-zinc-900 border border-zinc-700 text-[#F4F4F0] font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-zinc-800 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2"
                         >
                           <RefreshCw size={18} />
                           Debate
                         </button>
                         <button
                           onClick={() => handleSynthesize('standard')}
-                          className="px-8 py-4 bg-[#F4F4F0] text-black font-mono font-bold uppercase tracking-widest hover:bg-zinc-200 transition-colors flex items-center gap-2"
+                          className="px-2 py-3 sm:px-8 sm:py-4 bg-[#F4F4F0] text-black font-mono font-bold uppercase text-[11px] sm:text-base tracking-wider sm:tracking-widest hover:bg-zinc-200 transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2"
                         >
                           <Download size={18} />
                           Synthesize
@@ -4321,37 +3283,37 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                       </div>
                       
                       {/* Pivot Chips */}
-                      <div className="flex gap-6 mt-4">
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                      <div className="flex flex-wrap justify-center gap-3 sm:gap-6 mt-2 sm:mt-4">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('conflict')}
                             className="px-4 py-2 rounded-full border border-[#E03C31]/50 text-[#E03C31] hover:bg-[#E03C31]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Conflict
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "AMPLIFY CONFLICT. Focus strictly on where the agents disagree."
                           </span>
                         </div>
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('consensus')}
                             className="px-4 py-2 rounded-full border border-[#005A9C]/50 text-[#005A9C] hover:bg-[#005A9C]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Consensus
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "FORCE CONSENSUS. Ruthlessly filter out fringe opinions."
                           </span>
                         </div>
-                        <div className="flex flex-col items-center gap-2 max-w-[200px] text-center">
+                        <div className="flex flex-col items-center gap-2 sm:max-w-[200px] text-center">
                           <button
                             onClick={() => handleSynthesize('executive')}
                             className="px-4 py-2 rounded-full border border-[#FFD100]/50 text-[#FFD100] hover:bg-[#FFD100]/10 text-[10px] font-mono uppercase tracking-widest transition-colors"
                           >
                             Executive
                           </button>
-                          <span className="text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
+                          <span className="hidden sm:block text-[9px] text-zinc-500 font-mono uppercase tracking-widest leading-relaxed">
                             "EXECUTIVE BRIEF. Format as a cold, bulleted CEO briefing."
                           </span>
                         </div>
@@ -4364,22 +3326,6 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
             </div>
           )}
         </main>
-
-        {/* Persistent Bottom Bar (Mobile Only) */}
-        <div 
-          className="lg:hidden sticky bottom-0 z-20 w-full bg-[#141414] border-t-2 border-[#005A9C] p-3 text-center cursor-pointer shadow-[0_-10px_20px_rgba(0,0,0,0.5)]"
-          onClick={() => {
-            if (canvasText.trim() === '' && artifactBuffer.length > 0) {
-              setCanvasText(artifactBuffer.join('\n\n'));
-              setArtifactBuffer([]);
-            }
-            setIsCanvasOpen(true);
-          }}
-        >
-          <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-[#F4F4F0]">
-            [ ARTIFACT BUFFER: {artifactBuffer.length} FRAGMENTS ]
-          </span>
-        </div>
 
         {/* Input Area */}
         <div className="relative z-10 shrink-0 w-full bg-black/70 backdrop-blur-md border-t border-[#F4F4F0]/5">
@@ -4412,6 +3358,21 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                 )}
                 
               </div>
+
+              {/* Canvas (mobile): the desktop canvas toggle lives in ChatInput */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (canvasText.trim() === '' && artifactBuffer.length > 0) {
+                    setCanvasText(artifactBuffer.join('\n\n'));
+                    setArtifactBuffer([]);
+                  }
+                  setIsCanvasOpen(true);
+                }}
+                className="lg:hidden shrink-0 ml-3 text-[10px] font-mono uppercase tracking-widest text-zinc-400 hover:text-[#F4F4F0] transition-colors"
+              >
+                Canvas{artifactBuffer.length > 0 ? ` (${artifactBuffer.length})` : ''}
+              </button>
             </div>
 <ChatInput 
   onSend={handleSend} 
@@ -4487,12 +3448,9 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
         isOpen={isBranchModalOpen}
         onClose={() => setIsBranchModalOpen(false)}
         onBranch={handleBranchConversation}
-        context={messages.map(m => `${m.roleId}: ${m.text}`).join('\n')}
-        onTokenUsage={(usage) => setSessionTokens(prev => ({
-          ...prev,
-          agentInput: prev.agentInput + usage.input,
-          agentOutput: prev.agentOutput + usage.output
-        }))}
+        messages={messages}
+        nameOf={(roleId) => speakerName(roleId, activeSettings, appMode)}
+        onTokenUsage={addAgentUsage}
       />
 
       <RetrospectiveModal 
@@ -4510,11 +3468,12 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
             onClick={e => e.stopPropagation()}
           >
             <div className="p-4 border-b border-zinc-800 flex justify-between items-center">
-              <h3 className="font-mono text-sm tracking-widest uppercase text-[#F4F4F0]">Active Roster</h3>
+              <h3 className="font-mono text-sm tracking-widest uppercase text-[#F4F4F0]">{isTaskForceSession ? 'Panel Roster' : 'Active Roster'}</h3>
               <button onClick={() => setIsRosterOpen(false)} className="text-zinc-500 hover:text-[#F4F4F0]"><X size={20}/></button>
             </div>
             <div className="p-4 overflow-y-auto overflow-x-hidden flex flex-col gap-2">
-              {allAvailableAgents.map((agent, index) => {
+              {(() => {
+                const renderRow = (agent: (typeof allAvailableAgents)[number], index: number, list: typeof allAvailableAgents) => {
                 const isActive = activeAgentIds.includes(agent.id);
                 return (
                   <div key={agent.id} className="flex items-center gap-2">
@@ -4527,7 +3486,7 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                     </button>
                     <div className="flex flex-col gap-1">
                       <button
-                        onClick={() => moveAgent(agent.id, 'left')}
+                        onClick={() => moveAgent(agent.id, 'left', list.map(a => a.id))}
                         disabled={index === 0}
                         className="p-1 bg-black border border-zinc-900 text-zinc-500 hover:text-[#F4F4F0] hover:bg-zinc-900 transition-colors disabled:opacity-30"
                         title="Move Up"
@@ -4535,8 +3494,8 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                         <ChevronUp size={14} />
                       </button>
                       <button
-                        onClick={() => moveAgent(agent.id, 'right')}
-                        disabled={index === allAvailableAgents.length - 1}
+                        onClick={() => moveAgent(agent.id, 'right', list.map(a => a.id))}
+                        disabled={index === list.length - 1}
                         className="p-1 bg-black border border-zinc-900 text-zinc-500 hover:text-[#F4F4F0] hover:bg-zinc-900 transition-colors disabled:opacity-30"
                         title="Move Down"
                       >
@@ -4561,7 +3520,34 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
                     )}
                   </div>
                 );
-              })}
+              };
+                return (
+                  <>
+                    {isTaskForceSession && (
+                      <div className="text-[10px] font-mono uppercase tracking-widest text-zinc-500 px-1">
+                        {currentConv?.taskForceName} panel
+                      </div>
+                    )}
+                    {rosterPanel.map((agent, index) => renderRow(agent, index, rosterPanel))}
+                    {rosterBench.length > 0 && (
+                      <div className="mt-2">
+                        <button
+                          onClick={() => setIsRosterBenchOpen(o => !o)}
+                          className="w-full text-left text-[10px] font-mono uppercase tracking-widest text-zinc-500 hover:text-[#F4F4F0] px-1 py-2 flex items-center gap-2"
+                        >
+                          {isRosterBenchOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          Council thinkers not on this panel ({rosterBench.length})
+                        </button>
+                        {isRosterBenchOpen && (
+                          <div className="flex flex-col gap-2 mt-1">
+                            {rosterBench.map((agent, index) => renderRow(agent, index, rosterBench))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               
               <div className="mt-4 pt-4 border-t border-zinc-800">
                 <div className="flex items-center gap-2">
@@ -4630,6 +3616,8 @@ Review the following document. Do not rewrite it entirely. Return a JSON array o
           }
         }} 
         appMode={appMode}
+        openingMode={openingMode}
+        onOpeningModeChange={setOpeningMode}
       />
 
       <CustomAgentModal
