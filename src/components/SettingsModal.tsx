@@ -1,5 +1,5 @@
 import React from 'react';
-import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, getActiveAgent } from '../agents';
+import { ROLES, LAB_ROLES, UserSettings, DEFAULT_SETTINGS, MODELS, getBaseInstruction } from '../agents';
 import { X } from 'lucide-react';
 import { MODEL_IDS } from '../models';
 
@@ -22,7 +22,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
       [roleId]: {
         ...settings[roleId],
         [field]: value,
-        ...(field === 'thinkerId' || field === 'parameterValue' ? { customInstruction: undefined } : {})
+        ...(field === 'thinkerId' ? { customInstruction: undefined } : {})
       }
     });
   };
@@ -139,7 +139,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
                   <div>
                     <label className="block text-xs uppercase tracking-wider text-zinc-500 mb-2">System Prompt</label>
                     <textarea 
-                      value={currentSettings.customInstruction ?? getActiveAgent(role.id, { ...settings, [role.id]: { ...currentSettings, customInstruction: undefined } }).systemInstruction}
+                      value={currentSettings.customInstruction ?? getBaseInstruction(role.id, { ...settings, [role.id]: { ...currentSettings, customInstruction: undefined } })}
                       onChange={(e) => handleChange(role.id, 'customInstruction', e.target.value)}
                       className="w-full bg-black border border-zinc-800 text-[#F4F4F0] p-3 font-mono text-xs focus:outline-none focus:border-zinc-500 h-32 resize-none"
                     />

@@ -31,7 +31,8 @@ The gap between reading an insight and acting on an insight should be zero milli
 
 ## What Nodus does
 
-- **Multi-agent War Room** — up to 6 locked cognitive personas (Machiavelli, Carl Sagan, Nietzsche, Nick Bostrom, Milton Friedman...) debate your prompt in parallel. Not sequentially. Simultaneously.
+- **Multi-agent War Room** — up to 6 cognitive personas (Machiavelli, Carl Sagan, Nietzsche, Nick Bostrom, Milton Friedman...) debate your prompt in parallel. Not sequentially. Simultaneously.
+  Each persona is a lens drawn from a thinker's published work and method, not an impersonation of the person: it states a position you could prove wrong, names the assumption it rejects, keeps facts apart from interpretation, invents no quotes or sources, and says what would change its mind.
 - **Task Force selector** — curated panels for Career, Life, Product,   Curiosity, Creative. Or Auto-assemble a custom panel from a goal description.
 - **The Gavel** — click any agent's output to force a targeted rebuttal from another agent against that specific statement.
 - **Shadow Council & Black Swan** — inject a disruptive variable, fork the timeline, compare how the panel responds to a paradigm shift.

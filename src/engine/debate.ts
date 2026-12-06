@@ -10,7 +10,7 @@ import {
   agentPartial, buildUserContentsWithAttachments, getAgentGenerationConfig, isQuotaError, readStream,
 } from './shared';
 import {
-  AGENT_JSON_DIRECTIVE, agentResponseSchema, buildAgentRetryPrompt, buildCouncilContext, buildDebatePrompt,
+  AGENT_JSON_DIRECTIVE, PERSONA_DISCIPLINE, agentResponseSchema, buildAgentRetryPrompt, buildCouncilContext, buildDebatePrompt,
   buildDeepDivePrompt, buildEffectiveUserPrompt, buildOpeningTranscript, buildOrchestratorPrompt,
   buildOrchestratorSystemInstruction, buildParameterRewritePrompt, buildRebuttalPrompt, buildRoster, formatTranscript,
   orchestratorResponseSchema,
@@ -34,7 +34,7 @@ export interface OpeningRoundInput {
   debateRules: string;
   /** Lab agents always search; Council agents only with News Mode. */
   useSearch: boolean;
-  /** Replaces the orchestrator's default system instruction (Black Swan branches). */
+  /** Appended to the orchestrator's system instruction (Black Swan branches). */
   systemInjection?: string;
 }
 
@@ -159,7 +159,7 @@ export const buildAgentRetryPayload = (input: AgentRetryInput) => {
   const { agent, debateRules, topic, contextMessages, nameOf, previousMessages, attachments } = input;
   const prompt = buildAgentRetryPrompt(debateRules, topic, formatTranscript(contextMessages, nameOf, true));
   const config: any = {
-    systemInstruction: agent.systemInstruction + AGENT_JSON_DIRECTIVE,
+    systemInstruction: agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
     ...getAgentGenerationConfig(0.7, agent.useSearch),
   };
   // Only use JSON mode if NOT using search (Gemini API limitation)
@@ -198,7 +198,7 @@ export const buildParameterRewritePayload = (input: ParameterRewriteInput) => {
     model: agent.model || MODEL_IDS.BALANCED,
     contents: buildParameterRewritePrompt(agent.name, originalResponse, parameterName, newValue),
     config: {
-      systemInstruction: agent.systemInstruction + AGENT_JSON_DIRECTIVE,
+      systemInstruction: agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
       ...getAgentGenerationConfig(0.7),
       responseMimeType: "application/json",
       responseSchema: agentResponseSchema()
@@ -231,7 +231,7 @@ export const buildDeepDivePayload = (input: DeepDiveInput) => ({
   model: input.agent.model || MODEL_IDS.BALANCED,
   contents: buildDeepDivePrompt(input.previousText, input.keyword),
   config: {
-    systemInstruction: input.agent.systemInstruction + AGENT_JSON_DIRECTIVE,
+    systemInstruction: input.agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
     ...getAgentGenerationConfig(0.7),
     responseMimeType: "application/json",
     responseSchema: agentResponseSchema()
@@ -297,7 +297,7 @@ export const buildDebatePayload = (agent: EngineAgent, debateRules: string, prob
   model: agent.model || MODEL_IDS.BALANCED,
   contents: buildDebatePrompt(debateRules, agent.name, problem, councilContext),
   config: {
-    systemInstruction: agent.systemInstruction + AGENT_JSON_DIRECTIVE,
+    systemInstruction: agent.systemInstruction + PERSONA_DISCIPLINE + AGENT_JSON_DIRECTIVE,
     ...getAgentGenerationConfig(0.8), // Slightly higher for more spirited debate
     responseMimeType: "application/json",
     responseSchema: agentResponseSchema()

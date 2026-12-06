@@ -22,7 +22,7 @@ const fakeRuntime = () => {
     await window.__log({ model: opts.model, effort: opts.effort, hasTools: !!opts.tools, liveCtx: text.includes('CURRENT GLOBAL CONTEXT'), webResults: text.includes('WEB SEARCH RESULTS'), tier: opts.modelTier, cache: opts.cache, turns: Array.isArray(input) ? input.length : 1, head: text.slice(0, 120), hasRole: text.includes('ROLE AND INSTRUCTIONS'), wantsJson: text.includes('OUTPUT FORMAT'), noWeb: text.includes('no web access') });
     let answer;
     if (opts.tools) { await opts.tools[0].execute({ query: 'four-day week evidence' }, { signal: new AbortController().signal }); }
-    const ids = [...text.matchAll(/Agent ID: "([^"]+)"/g)].map(m => m[1]);
+    const ids = [...text.matchAll(/<agent id="([^"]+)"/g)].map(m => m[1]);
     if (ids.length && text.includes('"responses"')) {
       await sleep(11000); // long "thinking" before first token: exercises keepalive vs 60s/10s timers
       answer = JSON.stringify({ responses: ids.map((id, i) => ({ agentId: id, provocation: `Provocation from agent ${i + 1}.`, full_analysis: `Full analysis ${i + 1}. Point A. Point B.` })) });

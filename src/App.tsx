@@ -18,7 +18,7 @@ import { MODEL_IDS, migrateModelId } from './models';
 import { AI_FEATURES, IS_CLAUDE_ARTIFACT, saveFile, safeStorage } from './lib/platform';
 import { CloudStore } from './lib/cloudStore';
 import { isWebSearchAvailable, SEARCH_SETUP_HINT } from './lib/webSearch';
-import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode } from './engine/prompts';
+import { getDebateRulesStr, buildBlackSwanInjection, buildTaskForceSystemPrompt, buildCanvasDraftReview, INFOGRAPHIC_ARCHITECT_PROMPT, SynthesisMode, statementText, stripLegacyOutputContract } from './engine/prompts';
 import { TokenUsage, isQuotaError } from './engine/shared';
 import { runOpeningRound, runDebateRound, streamRebuttal, retryAgent, deepDive, rewriteForParameter } from './engine/debate';
 import { checkFacts } from './engine/factCheck';
@@ -256,7 +256,8 @@ export default function App() {
                migratedRoleSettings[key] = { ...migratedRoleSettings[key], model: migrateModelId(migratedRoleSettings[key]?.model) };
              });
            }
-           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => ({ ...ca, model: migrateModelId(ca.model) }));
+           // Older versions stored an output contract inside custom persona texts; the call site owns it now.
+           const migratedCustomAgents = (c.customAgents || []).map((ca: any) => ({ ...ca, model: migrateModelId(ca.model), systemInstruction: stripLegacyOutputContract(ca.systemInstruction || '') }));
            return {
              ...c,
              roleSettings: migratedRoleSettings,
@@ -1586,7 +1587,11 @@ const generateArtifactHTML = (conversation: any) => {
     setIsSuggesting(true);
 
     try {
-      const suggestions = await suggestExperts(topic, getAI());
+      const activeSettings = currentConv?.roleSettings || settings;
+      const panel = activeAgentIds
+        .filter(id => id !== 'user' && id !== 'synthesizer')
+        .map(id => resolveAgent(id, activeSettings, appMode));
+      const suggestions = await suggestExperts(topic, panel, getAI());
       
       updateConv(currentId, c => {
         const newAgents = suggestions.map((s: any) => ({
@@ -1768,7 +1773,7 @@ const generateArtifactHTML = (conversation: any) => {
     }));
 
     try {
-      await streamRebuttal({ attacker, targetName: speakerName(targetAgentId, activeSettings, appMode), targetText: targetMsg.text }, getAI(), {
+      await streamRebuttal({ attacker, targetName: speakerName(targetAgentId, activeSettings, appMode), targetText: statementText(targetMsg.text, targetMsg.fullAnalysis, 1500) }, getAI(), {
         onText: (fullText) => updateConv(currentId, c => ({
           ...c,
           messages: c.messages.map(msg =>
@@ -2050,8 +2055,9 @@ const generateArtifactHTML = (conversation: any) => {
     setSettings(newSettings);
     updateConv(currentId, c => ({ ...c, roleSettings: newSettings }));
     
-    // Store original text before clearing
-    const originalResponse = targetMsg.text;
+    // Store the card before clearing; the rewrite sees its position and argument
+    const originalText = targetMsg.text;
+    const originalResponse = statementText(targetMsg.text, targetMsg.fullAnalysis);
 
     // Reset message state
     updateConv(currentId, c => ({
@@ -2066,7 +2072,7 @@ const generateArtifactHTML = (conversation: any) => {
       let parameterName = 'Intensity';
       if (roleId === 'synthesizer') parameterName = 'Synthesis Depth';
       else if (!roleId.startsWith('custom-')) {
-        const role = ROLES.find(r => r.id === roleId);
+        const role = [...ROLES, ...LAB_ROLES].find(r => r.id === roleId);
         if (role?.parameter) parameterName = role.parameter.name;
       }
 
@@ -2099,7 +2105,7 @@ const generateArtifactHTML = (conversation: any) => {
       updateConv(currentId, c => ({
         ...c,
         messages: c.messages.map(msg => 
-          msg.id === messageId ? { ...msg, text: originalResponse || '[Connection lost]', isTyping: false } : msg
+          msg.id === messageId ? { ...msg, text: originalText || '[Connection lost]', isTyping: false } : msg
         )
       }));
     }
@@ -2394,7 +2400,7 @@ const generateArtifactHTML = (conversation: any) => {
       agents: sortedParticipatingAgents.map(roleId => ({ ...resolveAgent(roleId, activeSettings, appMode), id: roleId })),
       debateRules: getDebateRulesStr(currentConv, appMode),
       problem: userMsg.text,
-      council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: m.text })),
+      council: agentMsgs.map(m => ({ name: speakerName(m.roleId, activeSettings, appMode), text: statementText(m.text, m.fullAnalysis) })),
     }, getAI(), {
       onAgentText: (roleId, p) => updateConv(currentId, c => ({
         ...c,

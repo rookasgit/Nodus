@@ -3,7 +3,7 @@ import { X, Sparkles } from 'lucide-react';
 import { CustomAgent, MODELS } from '../agents';
 import { v4 as uuidv4 } from 'uuid';
 import { getAI } from '../lib/gemini';
-import { generatePersonaPrompt, fallbackPersonaPrompt, withCustomAgentJsonDirective } from '../engine/panels';
+import { generatePersonaPrompt, fallbackPersonaPrompt } from '../engine/panels';
 
 interface Props {
   isOpen: boolean;
@@ -26,7 +26,7 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
     if (!name.trim() || isGenerating) return;
     setIsGenerating(true);
     try {
-      const text = await generatePersonaPrompt(name, 'detailed', getAI());
+      const text = await generatePersonaPrompt(name, getAI());
       if (text) {
         setInstruction(text);
       }
@@ -45,7 +45,7 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
     if (!finalInstruction) {
       setIsGenerating(true);
       try {
-        finalInstruction = (await generatePersonaPrompt(name, 'architecture', getAI())) || fallbackPersonaPrompt(name);
+        finalInstruction = (await generatePersonaPrompt(name, getAI())) || fallbackPersonaPrompt(name);
       } catch (error) {
         console.error("Failed to generate prompt", error);
         finalInstruction = fallbackPersonaPrompt(name);
@@ -54,14 +54,13 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
     }
     
     const id = `custom-${uuidv4()}`;
-    const instructionWithJson = withCustomAgentJsonDirective(finalInstruction);
     
     onAdd({
       id,
       thinkerId: id,
       name: name.trim(),
       color,
-      systemInstruction: instructionWithJson,
+      systemInstruction: finalInstruction,
       model
     });
     
@@ -107,7 +106,7 @@ export const CustomAgentModal: React.FC<Props> = ({ isOpen, onClose, onAdd }) =>
                     className="text-[10px] font-mono text-zinc-400 hover:text-[#F4F4F0] flex items-center gap-1 transition-colors disabled:opacity-50"
                   >
                     <Sparkles size={10} className={isGenerating ? "animate-pulse" : ""} /> 
-                    {isGenerating ? 'Researching...' : 'Deep Research Prompt'}
+                    {isGenerating ? 'Generating...' : 'Generate Persona Card'}
                   </button>
                 </div>
               </div>
